@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import Cover from "./Cover.jsx";
 import Explain from "./Explain.jsx";
 import { parseDataText } from "./parseData.js";
-import { saveReport, listReports, deleteReport } from "./firebase.js";
+import { saveReport, listReports, deleteReport, watchAuth, logout } from "./firebase.js";
+import Login from "./Login.jsx";
 import { SAMPLE_TEXT } from "./sample.js";
 import ScoreTab from "./ScoreTab.jsx";
 import { listExams, listScoresByExam, applyStatsToReport } from "./scoreDb.js";
@@ -21,6 +22,8 @@ function fmtDate(d) {
 }
 
 export default function App() {
+  const [user, setUser] = useState(undefined); // undefined=확인 중, null=로그아웃
+  useEffect(() => watchAuth((u) => setUser(u || null)), []);
   const [tab, setTab] = useState("report");
   const [text, setText] = useState("");
   const [data, setData] = useState(null);
@@ -98,6 +101,9 @@ export default function App() {
     loadList();
   };
 
+  if (user === undefined) return <div className="login-wrap"><p className="empty">로그인 확인 중…</p></div>;
+  if (user === null) return <Login />;
+
   return (
     <div className="app">
       <nav className="topbar no-print">
@@ -107,6 +113,9 @@ export default function App() {
             <button key={t.id} className={"tab" + (tab === t.id ? " on" : "")} onClick={() => setTab(t.id)}>{t.label}</button>
           ))}
         </div>
+        <span className="spacer" />
+        <span className="who">{user.email}</span>
+        <button className="btn sm" onClick={() => logout()}>로그아웃</button>
       </nav>
 
       {tab === "report" && (

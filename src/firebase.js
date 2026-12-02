@@ -2,6 +2,9 @@ import { initializeApp } from "firebase/app";
 import {
   getFirestore, collection, doc, setDoc, getDocs, deleteDoc, query, orderBy, serverTimestamp
 } from "firebase/firestore";
+import {
+  getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence
+} from "firebase/auth";
 
 const firebaseConfig = {
   apiKey: "AIzaSyBqZDuKnbPiZhSQgbIB1TMHRHW6RnD0zUI",
@@ -14,6 +17,25 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
+export const auth = getAuth(app);
+
+/* ── 로그인 ── */
+export async function login(email, password) {
+  await setPersistence(auth, browserLocalPersistence);
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+export function logout() { return signOut(auth); }
+/* 로그인 상태 감시: cb(user|null) */
+export function watchAuth(cb) { return onAuthStateChanged(auth, cb); }
+export function authErrorMessage(e) {
+  const c = (e && e.code) || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "이메일 또는 비밀번호가 틀렸습니다.";
+  if (c.includes("invalid-email")) return "이메일 형식이 아닙니다.";
+  if (c.includes("too-many-requests")) return "시도가 너무 많습니다. 잠시 후 다시.";
+  if (c.includes("network")) return "네트워크 오류 — 인터넷 연결 확인.";
+  return "로그인 실패: " + (e && e.message ? e.message : c);
+}
 const COL = "reports";
 
 /* 리포트 저장 (id 없으면 새로 만듦) */
