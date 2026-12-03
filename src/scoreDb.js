@@ -41,10 +41,17 @@ export async function deleteStudent(id) {
 }
 
 /* ───── 시험 회차 ───── */
+const tsToStr = (t) => {
+  const d = t && t.toDate ? t.toDate() : null;
+  if (!d) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return `${String(d.getFullYear()).slice(2)}.${p(d.getMonth() + 1)}.${p(d.getDate())}`;
+};
+
 export async function listExams() {
   const s = await getDocs(collection(db, "exams"));
   return s.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
+    .map((d) => { const v = d.data(); return { id: d.id, ...v, createdStr: tsToStr(v.createdAt), updatedStr: tsToStr(v.updatedAt) }; })
     .sort((a, b) =>
       (Number(b.year) || 0) - (Number(a.year) || 0) ||
       (Number(b.semester) || 0) - (Number(a.semester) || 0) ||

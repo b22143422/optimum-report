@@ -120,22 +120,44 @@ const gradesOf = (arr, school) => [...new Set(arr.filter((x) => x.school === sch
 const gradeLabel = (g) => (g ? g + "학년" : "학년 미정");
 const shortExam = (e) => `${e.grade ? e.grade + "학년 " : ""}${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}${e.year ? " (" + e.year + ")" : ""}`.trim();
 
-/* 학교 칩 → 학년 칩 → 시험 칩 */
+/* 학교 칩 → 학년 칩 → 년도 칩 → 시험 칩 */
+const yearsOf = (arr, school, grade) => [...new Set(arr.filter((x) => x.school === school && String(x.grade || "") === grade).map((x) => String(x.year || "")).filter(Boolean))].sort().reverse();
+function ExamChipLabel({ e }) {
+  return (
+    <>
+      {e.reportId && <span className="sc-ok">✔</span>}
+      {`${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}`.trim()}
+      {e.createdStr && <span className="sc-chipdate">{e.createdStr}</span>}
+    </>
+  );
+}
 function ExamPicker({ exams, examId, onChange }) {
   const schools = schoolsOf(exams);
   const cur = exams.find((e) => e.id === examId);
   const [school, setSchool] = useState(cur ? cur.school : schools[0] || "");
-  const [grade, setGrade] = useState(cur ? String(cur.grade || "") : (gradesOf(exams, schools[0] || "")[0] || ""));
-  useEffect(() => { if (cur) { if (cur.school !== school) setSchool(cur.school); if (String(cur.grade || "") !== grade) setGrade(String(cur.grade || "")); } /* eslint-disable-next-line */ }, [examId]);
+  const g0 = cur ? String(cur.grade || "") : (gradesOf(exams, schools[0] || "")[0] || "");
+  const [grade, setGrade] = useState(g0);
+  const [year, setYear] = useState(cur ? String(cur.year || "") : (yearsOf(exams, schools[0] || "", g0)[0] || ""));
+  useEffect(() => {
+    if (!cur) return;
+    if (cur.school !== school) setSchool(cur.school);
+    if (String(cur.grade || "") !== grade) setGrade(String(cur.grade || ""));
+    if (String(cur.year || "") !== year) setYear(String(cur.year || ""));
+    /* eslint-disable-next-line */
+  }, [examId]);
   const grades = gradesOf(exams, school);
-  const list = exams.filter((e) => e.school === school && String(e.grade || "") === grade);
-  const pickSchool = (sc) => { const g = gradesOf(exams, sc)[0] || ""; setSchool(sc); setGrade(g); const f = exams.find((e) => e.school === sc && String(e.grade || "") === g); onChange(f ? f.id : ""); };
-  const pickGrade = (g) => { setGrade(g); const f = exams.find((e) => e.school === school && String(e.grade || "") === g); onChange(f ? f.id : ""); };
+  const years = yearsOf(exams, school, grade);
+  const list = exams.filter((e) => e.school === school && String(e.grade || "") === grade && String(e.year || "") === year);
+  const first = (sc, g, y) => exams.find((e) => e.school === sc && String(e.grade || "") === g && String(e.year || "") === y);
+  const pickSchool = (sc) => { const g = gradesOf(exams, sc)[0] || ""; const y = yearsOf(exams, sc, g)[0] || ""; setSchool(sc); setGrade(g); setYear(y); const f = first(sc, g, y); onChange(f ? f.id : ""); };
+  const pickGrade = (g) => { const y = yearsOf(exams, school, g)[0] || ""; setGrade(g); setYear(y); const f = first(school, g, y); onChange(f ? f.id : ""); };
+  const pickYear = (y) => { setYear(y); const f = first(school, grade, y); onChange(f ? f.id : ""); };
   return (
     <div className="sc-picker">
       <Chips label="학교" items={schools.map((x) => ({ id: x, label: x }))} value={school} onChange={pickSchool} />
       <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={grade} onChange={pickGrade} />
-      <Chips label="시험" items={list.map((e) => ({ id: e.id, label: `${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}${e.year ? " (" + e.year + ")" : ""}`.trim() + (e.reportId ? "" : " · 리포트 없음") }))} value={examId} onChange={onChange} />
+      <Chips label="년도" items={years.map((y) => ({ id: y, label: y }))} value={year} onChange={pickYear} />
+      <Chips label="시험" items={list.map((e) => ({ id: e.id, label: <ExamChipLabel e={e} /> }))} value={examId} onChange={onChange} />
     </div>
   );
 }
@@ -833,7 +855,7 @@ function ExamManager({ exams, reload }) {
       <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={filter} onChange={setFilter} allLabel="전체" />
       {list.length > 0 && (
         <table className="ltable sc-table">
-          <thead><tr><th>시험</th><th>문항</th><th className="num">만점</th><th>리포트</th><th></th></tr></thead>
+          <thead><tr><th>시험</th><th>문항</th><th className="num">만점</th><th>리포트 · 등록일</th><th></th></tr></thead>
           <tbody>
             {list.map((e) => {
               const m = examMax(e);
@@ -842,7 +864,7 @@ function ExamManager({ exams, reload }) {
                   <td><b>{examLabel(e)}</b></td>
                   <td className="sc-dim">{e.items && e.items.length ? `${e.items.length}문항` : "점수만"}</td>
                   <td className="num">{m.total}</td>
-                  <td>{e.reportId ? "연결됨" : <span className="sc-dim">없음</span>}</td>
+                  <td>{e.reportId ? <span className="sc-ok">✔ 등록됨</span> : <span className="sc-dim">없음</span>}{e.createdStr && <span className="sc-dim"> · {e.createdStr}</span>}</td>
                   <td className="acts">
                     <button className="btn sm" onClick={() => { setEditId(e.id); setRepId(""); setForm({ ...EMPTY_EXAM, ...e }); }}>수정</button>
                     <button className="btn sm" onClick={() => remove(e)}>삭제</button>
