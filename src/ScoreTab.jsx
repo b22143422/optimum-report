@@ -12,11 +12,10 @@ import { listReports } from "./firebase.js";
 import { buildScore, examStats, examMax, examLabel, itemsFromReport, metaFromTitle, rankOf, num, r1 } from "./calc.js";
 
 const SUBS = [
-  { id: "input", label: "점수 입력" },
-  { id: "rate", label: "오답률" },
-  { id: "student", label: "학생 지표" },
-  { id: "students", label: "학생 등록" },
-  { id: "exams", label: "시험 등록" }
+  { id: "input", label: "점수 기록" },
+  { id: "rate", label: "오답률 확인" },
+  { id: "student", label: "학생별 지표" },
+  { id: "manage", label: "등록 (학생 / 시험)" }
 ];
 const MODES = [
   { id: "items", label: "문항별 체크" },
@@ -93,8 +92,7 @@ export default function ScoreTab({ onReportUpdated }) {
       {students && exams && sub === "input" && <InputView students={students} exams={exams} go={setSub} />}
       {students && exams && sub === "rate" && <RateView exams={exams} students={students} onReportUpdated={onReportUpdated} onPrint={setPrint} />}
       {students && exams && sub === "student" && <StudentView students={students} exams={exams} onPrint={setPrint} />}
-      {students && exams && sub === "students" && <StudentManager students={students} exams={exams} reload={reload} />}
-      {students && exams && sub === "exams" && <ExamManager exams={exams} reload={reload} />}
+      {students && exams && sub === "manage" && <ManageView students={students} exams={exams} reload={reload} />}
     </div>
   );
 }
@@ -118,20 +116,26 @@ function Chips({ label, items, value, onChange, allLabel }) {
 }
 
 const schoolsOf = (arr) => [...new Set(arr.map((x) => x.school).filter(Boolean))].sort(ko);
+const gradesOf = (arr, school) => [...new Set(arr.filter((x) => x.school === school).map((x) => String(x.grade || "")).filter(Boolean))].sort();
+const gradeLabel = (g) => (g ? g + "학년" : "학년 미정");
 const shortExam = (e) => `${e.grade ? e.grade + "학년 " : ""}${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}${e.year ? " (" + e.year + ")" : ""}`.trim();
 
-/* 학교 칩 → 회차 칩 */
+/* 학교 칩 → 학년 칩 → 시험 칩 */
 function ExamPicker({ exams, examId, onChange }) {
   const schools = schoolsOf(exams);
   const cur = exams.find((e) => e.id === examId);
   const [school, setSchool] = useState(cur ? cur.school : schools[0] || "");
-  useEffect(() => { if (cur && cur.school !== school) setSchool(cur.school); /* eslint-disable-next-line */ }, [examId]);
-  const list = exams.filter((e) => e.school === school);
-  const pick = (s) => { setSchool(s); const first = exams.find((e) => e.school === s); onChange(first ? first.id : ""); };
+  const [grade, setGrade] = useState(cur ? String(cur.grade || "") : (gradesOf(exams, schools[0] || "")[0] || ""));
+  useEffect(() => { if (cur) { if (cur.school !== school) setSchool(cur.school); if (String(cur.grade || "") !== grade) setGrade(String(cur.grade || "")); } /* eslint-disable-next-line */ }, [examId]);
+  const grades = gradesOf(exams, school);
+  const list = exams.filter((e) => e.school === school && String(e.grade || "") === grade);
+  const pickSchool = (sc) => { const g = gradesOf(exams, sc)[0] || ""; setSchool(sc); setGrade(g); const f = exams.find((e) => e.school === sc && String(e.grade || "") === g); onChange(f ? f.id : ""); };
+  const pickGrade = (g) => { setGrade(g); const f = exams.find((e) => e.school === school && String(e.grade || "") === g); onChange(f ? f.id : ""); };
   return (
     <div className="sc-picker">
-      <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={school} onChange={pick} />
-      <Chips label="시험" items={list.map((e) => ({ id: e.id, label: shortExam(e) + (e.reportId ? "" : " · 리포트 없음") }))} value={examId} onChange={onChange} />
+      <Chips label="학교" items={schools.map((x) => ({ id: x, label: x }))} value={school} onChange={pickSchool} />
+      <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={grade} onChange={pickGrade} />
+      <Chips label="시험" items={list.map((e) => ({ id: e.id, label: `${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}${e.year ? " (" + e.year + ")" : ""}`.trim() + (e.reportId ? "" : " · 리포트 없음") }))} value={examId} onChange={onChange} />
     </div>
   );
 }
@@ -153,7 +157,7 @@ function InputView({ students, exams, go }) {
   if (!exams.length) {
     return (
       <div className="panel">
-        <p className="empty">등록된 시험이 없습니다. 리포트 탭에서 「목록에 저장」하면 자동으로 등록되고, 리포트 없는 시험은 <button className="btn sm" onClick={() => go("exams")}>시험 등록</button>에서 추가합니다.</p>
+        <p className="empty">등록된 시험이 없습니다. 리포트 탭에서 「목록에 저장」하면 자동으로 등록되고, 리포트 없는 시험은 <button className="btn sm" onClick={() => go("manage")}>등록</button>에서 추가합니다.</p>
       </div>
     );
   }
@@ -183,7 +187,7 @@ function InputView({ students, exams, go }) {
       )}
 
       {exam && roster.length === 0 && (
-        <p className="empty">{exam.school} {exam.grade}학년 학생이 없습니다. <button className="btn sm" onClick={() => go("students")}>학생 등록</button></p>
+        <p className="empty">{exam.school} {exam.grade}학년 학생이 없습니다. <button className="btn sm" onClick={() => go("manage")}>등록</button></p>
       )}
 
       {exam && roster.length > 0 && (
@@ -464,9 +468,12 @@ function weakTypes(rows) {
 function StudentView({ students, exams, onPrint }) {
   const schools = schoolsOf(students);
   const [school, setSchool] = useState(schools[0] || "");
-  const list = students.filter((s) => s.school === school);
+  const [grade, setGrade] = useState(gradesOf(students, schools[0] || "")[0] || "");
+  const grades = gradesOf(students, school);
+  const list = students.filter((s) => s.school === school && String(s.grade || "") === grade);
   const [sid, setSid] = useState(list[0] ? list[0].id : "");
-  const pickSchool = (s) => { setSchool(s); const f = students.find((x) => x.school === s); setSid(f ? f.id : ""); };
+  const pickSchool = (sc) => { const g = gradesOf(students, sc)[0] || ""; setSchool(sc); setGrade(g); const f = students.find((x) => x.school === sc && String(x.grade || "") === g); setSid(f ? f.id : ""); };
+  const pickGrade = (g) => { setGrade(g); const f = students.find((x) => x.school === school && String(x.grade || "") === g); setSid(f ? f.id : ""); };
   const student = students.find((s) => s.id === sid);
   const rows = useStudentRows(sid, exams);
   const weak = useMemo(() => weakTypes(rows), [rows]);
@@ -475,7 +482,8 @@ function StudentView({ students, exams, onPrint }) {
     <div className="panel">
       <div className="sc-picker">
         <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={school} onChange={pickSchool} />
-        <Chips label="학생" items={list.map((s) => ({ id: s.id, label: `${s.name}${s.grade ? " " + s.grade + "학년" : ""}` }))} value={sid} onChange={setSid} />
+        <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={grade} onChange={pickGrade} />
+        <Chips label="학생" items={list.map((s) => ({ id: s.id, label: s.name }))} value={sid} onChange={setSid} />
       </div>
       {!student && <p className="empty">학생을 선택하세요.</p>}
       {student && rows === null && <p className="empty">불러오는 중…</p>}
@@ -648,17 +656,36 @@ function StudentPrint({ student, rows, weak }) {
   );
 }
 
-/* ───────── 4. 학생 등록 ───────── */
+/* ───────── 4. 등록 (학생 / 시험 토글) ───────── */
+function ManageView({ students, exams, reload }) {
+  const [kind, setKind] = useState("students");
+  return (
+    <>
+      <div className="panel">
+        <div className="sc-seg sc-seg-lg">
+          <button className={"sc-seg-btn" + (kind === "students" ? " on" : "")} onClick={() => setKind("students")}>학생 등록</button>
+          <button className={"sc-seg-btn" + (kind === "exams" ? " on" : "")} onClick={() => setKind("exams")}>시험 등록</button>
+        </div>
+      </div>
+      {kind === "students" ? <StudentManager students={students} exams={exams} reload={reload} /> : <ExamManager exams={exams} reload={reload} />}
+    </>
+  );
+}
+
+/* ───────── 4-1. 학생 등록 ───────── */
 const EMPTY_STUDENT = { name: "", school: "", grade: "", memo: "" };
 
 function StudentManager({ students, exams, reload }) {
   const schools = [...new Set([...schoolsOf(students), ...schoolsOf(exams)])].sort(ko);
   const [filter, setFilter] = useState("");
+  const [gfilter, setGfilter] = useState("");
   const [form, setForm] = useState({ ...EMPTY_STUDENT });
   const [editId, setEditId] = useState(null);
   const [bulk, setBulk] = useState("");
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const pickSchool = (s) => { setFilter(s); if (!editId) setForm((f) => ({ ...f, school: s })); };
+  const pickSchool = (s) => { setFilter(s); setGfilter(""); if (!editId) setForm((f) => ({ ...f, school: s })); };
+  const pickGrade = (g) => { setGfilter(g); if (!editId && g) setForm((f) => ({ ...f, grade: g })); };
+  const grades = filter ? gradesOf(students, filter) : [];
 
   const save = async () => {
     if (!form.name.trim()) { alert("이름을 입력하세요."); return; }
@@ -682,11 +709,12 @@ function StudentManager({ students, exams, reload }) {
     reload();
   };
 
-  const list = students.filter((s) => !filter || s.school === filter);
+  const list = students.filter((s) => (!filter || s.school === filter) && (!gfilter || String(s.grade || "") === gfilter));
 
   return (
     <div className="panel">
       <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={filter} onChange={pickSchool} allLabel="전체" />
+      {filter && <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={gfilter} onChange={pickGrade} allLabel="전체" />}
       <div className="sc-form">
         <div className="panel-row">
           <input className="sc-in" placeholder="이름" value={form.name} onChange={set("name")} />
@@ -702,7 +730,7 @@ function StudentManager({ students, exams, reload }) {
           <button className="btn sm" onClick={saveBulk}>일괄 추가</button>
         </div>
       </div>
-      <p className="sc-dim">{filter || "전체"} {list.length}명</p>
+      <p className="sc-dim">{filter || "전체"}{gfilter ? " " + gfilter + "학년" : ""} {list.length}명</p>
       {list.length === 0 && <p className="empty">학생이 없습니다. 위에서 추가하세요.</p>}
       {list.length > 0 && (
         <table className="ltable sc-table">
