@@ -139,6 +139,7 @@ function pack(blocks, heights, budget) {
 
 export default function Cover({ data, onPages }) {
   const blocks = buildBlocks(data);
+  const dense = (data.objective || []).length + (data.subjective || []).length >= 24;
   const [layout, setLayout] = useState(null);
   const measureRef = useRef(null);
   const probeRef = useRef(null);
@@ -168,7 +169,7 @@ export default function Cover({ data, onPages }) {
         </div>
       </div>
       {layout && layout.map((idxs, pi) => (
-        <div className="page" key={pi}>
+        <div className={"page" + (dense ? " dense" : "")} key={pi}>
           {pi > 0 && <Logo h="16px" className="page-logo" />}
           <div className="page-inner">
             <div className="flow-col">

@@ -6,7 +6,7 @@ import { saveReport, listReports, deleteReport, watchAuth, logout } from "./fire
 import Login from "./Login.jsx";
 import { SAMPLE_TEXT } from "./sample.js";
 import ScoreTab from "./ScoreTab.jsx";
-import { listExams, listScoresByExam, applyStatsToReport } from "./scoreDb.js";
+import { listExams, listScoresByExam, applyStatsToReport, ensureExamForReport } from "./scoreDb.js";
 import { examStats } from "./calc.js";
 
 const TABS = [
@@ -23,7 +23,10 @@ function fmtDate(d) {
 
 export default function App() {
   const [user, setUser] = useState(undefined); // undefined=확인 중, null=로그아웃
-  useEffect(() => watchAuth((u) => setUser(u || null)), []);
+  useEffect(() => {
+    if (location.hostname === "localhost" && location.hash === "#nologin") { setUser({ email: "local-test" }); return; }
+    return watchAuth((u) => setUser(u || null));
+  }, []);
   const [tab, setTab] = useState("report");
   const [text, setText] = useState("");
   const [data, setData] = useState(null);
@@ -53,8 +56,13 @@ export default function App() {
     try {
       const id = await saveReport(docId, title, data);
       setDocId(id);
-      setBusy("저장 완료");
-      setTimeout(() => setBusy(""), 1500);
+      let note = "";
+      try {
+        const r = await ensureExamForReport(id, data);
+        note = r.created ? " · 점수기록에 시험 등록됨" : " · 시험 문항 갱신됨";
+      } catch (e) { note = " (시험 자동 등록 실패: " + e.message + ")"; }
+      setBusy("저장 완료" + note);
+      setTimeout(() => setBusy(""), 3000);
     } catch (e) {
       setBusy("");
       alert("저장 실패: " + e.message);

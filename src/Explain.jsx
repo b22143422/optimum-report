@@ -2,7 +2,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { parse, Passage } from "./markup.jsx";
 
-const MIN_ZOOM = 0.78;   // 한 단에 안 들어갈 때 최소 축소 배율
+const MIN_ZOOM = 0.88;   // 한 단에 안 들어갈 때 최소 축소 배율
 const ITEM_GAP = 10;     // 문항 사이 간격(px)
 
 function Stars({ n }) {
@@ -40,7 +40,7 @@ function AbcTable({ item }) {
         {t.heads.map((_, i) => <col key={i} />)}
       </colgroup>
       <thead>
-        <tr><th></th>{t.heads.map((h, i) => <th key={i}>{h}</th>)}</tr>
+        <tr><th></th>{t.heads.map((h, i) => <th key={i}>{parse(h)}</th>)}</tr>
       </thead>
       <tbody>
         {t.rows.map((r, i) => (
@@ -73,7 +73,7 @@ function Bogi({ bogi, title }) {
     <div className="bogi">
       <p className="t">{title || "<보 기>"}</p>
       {lines.map((b, i) => (
-        <div className="bl" key={i}>
+        <div className={"bl" + (b.v != null ? (/^(O|o|○|T|t)$/.test(String(b.v)) ? " o" : " x") : "")} key={i}>
           {b.v != null && <span className={"bv " + (/^(O|o|○|T|t)$/.test(String(b.v)) ? "o" : "x")}>{/^(O|o|○|T|t)$/.test(String(b.v)) ? "○" : "✕"}</span>}
           <span className="bt">{parse(b.t)}{b.why && <span className="bw">{parse(b.why)}</span>}</span>
         </div>

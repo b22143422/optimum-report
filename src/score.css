@@ -4,6 +4,35 @@
 .sc-subtab { font: inherit; font-size: 13px; font-weight: 700; padding: 5px 12px; border: 1px solid var(--line-mid); background: #fff; border-radius: 5px; cursor: pointer; color: var(--ink-soft); }
 .sc-subtab.on { border-color: var(--ink); color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
 
+/* 칩 선택 */
+.sc-picker { margin-bottom: 6px; }
+.sc-chiprow { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.sc-chiprow:last-child { border-bottom: 0; }
+.sc-chiplabel { flex: 0 0 72px; font-size: 13px; font-weight: 700; color: var(--ink-soft); padding-top: 5px; }
+.sc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sc-chip { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--line-mid); border-radius: 999px; background: #fff; color: var(--ink-soft); cursor: pointer; }
+.sc-chip:hover { border-color: var(--ink); color: var(--ink); }
+.sc-chip.on { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 700; }
+.sc-form { background: #fafbfc; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px 2px; margin: 10px 0; }
+.sc-compact { font-size: 12px; }
+.sc-compact th, .sc-compact td { padding: 3px 6px; }
+.sc-compact .sc-bar { height: 14px; min-width: 90px; }
+.sc-compact .sc-bar span { font-size: 11px; line-height: 14px; }
+
+/* 인쇄용 A4 */
+.sc-print { padding: 12mm 12mm 10mm; }
+.sc-print-head { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid var(--ink); padding-bottom: 8px; margin-bottom: 10px; }
+.sc-print-head img { height: 30px; }
+.sc-print-head h1 { font-size: 17px; font-weight: 700; }
+.sc-print-head p { font-size: 11.5px; color: var(--ink-soft); }
+.sc-print .sc-stats { margin: 4px 0 10px; }
+.sc-print .sc-stat-v { font-size: 15px; }
+.sc-print .sc-label { margin: 8px 0 4px; font-size: 12px; }
+.sc-print-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+.sc-print .sc-chart { margin: 0 0 6px; }
+.sc-print .sc-chart svg { min-width: 0; }
+.sc-print .page-foot { position: absolute; bottom: 6mm; left: 0; right: 0; text-align: center; font-size: 10px; color: var(--ink-faint); }
+
 .sc-select, .sc-in, .sc-search { font: inherit; font-size: 13.5px; padding: 6px 8px; border: 1px solid var(--line-mid); border-radius: 5px; background: #fff; color: var(--ink); }
 .sc-select { min-width: 260px; max-width: 100%; }
 .sc-in { width: 150px; }

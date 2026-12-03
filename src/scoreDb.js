@@ -6,6 +6,7 @@ import { db } from "./firebase.js";
 import {
   collection, doc, getDoc, getDocs, setDoc, deleteDoc, query, where, writeBatch, serverTimestamp
 } from "firebase/firestore";
+import { itemsFromReport, metaFromTitle } from "./calc.js";
 
 const ko = (a, b) => String(a || "").localeCompare(String(b || ""), "ko");
 
@@ -108,4 +109,19 @@ export async function applyStatsToReport(reportId, errorRate, stats) {
   const data = { ...r.data, errorRate, stats };
   await setDoc(doc(db, "reports", reportId), { json: JSON.stringify(data), updatedAt: serverTimestamp() }, { merge: true });
   return data;
+}
+
+/* 리포트 저장 직후: 그 리포트에 연결된 시험이 없으면 만들고, 있으면 문항·배점만 갱신 */
+export async function ensureExamForReport(reportId, data) {
+  const found = await getDocs(query(collection(db, "exams"), where("reportId", "==", reportId)));
+  const items = itemsFromReport(data);
+  const meta = metaFromTitle(data.title || "");
+  if (!found.empty) {
+    const d = found.docs[0];
+    await setDoc(d.ref, { items, updatedAt: serverTimestamp() }, { merge: true });
+    return { id: d.id, created: false };
+  }
+  const ref = doc(collection(db, "exams"));
+  await setDoc(ref, { ...meta, reportId, items, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  return { id: ref.id, created: true, meta };
 }
