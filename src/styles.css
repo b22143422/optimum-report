@@ -792,6 +792,8 @@ body {
 .xs .cols::after{content:'';position:absolute;top:0;bottom:0;left:50%;width:1px;background:var(--frame)}
 .xs .col{padding:3.5mm 3.5mm 2.5mm;min-width:0;overflow:hidden}
 .xs .xwrap{margin-bottom:10px}
+.xs .xpart-wrap{margin-bottom:6px}
+.xs .xcont{font-family:var(--ui);font-size:9px;font-weight:700;color:var(--ink-faint);margin-bottom:4px;letter-spacing:.02em}
 .xs .xwrap:last-child{margin-bottom:0}
 .xs .sheet-foot{text-align:center;font-family:var(--kr);font-size:10px;color:var(--ink);margin-top:1.8mm}
 

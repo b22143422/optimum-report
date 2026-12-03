@@ -2,7 +2,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { parse, Passage } from "./markup.jsx";
 
-const MIN_ZOOM = 0.88;   // 한 단에 안 들어갈 때 최소 축소 배율
+const MIN_ZOOM = 0.92;   // 한 단에 안 들어갈 때 최소 축소 배율
 const ITEM_GAP = 10;     // 문항 사이 간격(px)
 
 function Stars({ n }) {
@@ -103,58 +103,51 @@ function Subs({ subs }) {
   );
 }
 
-export function ExplainItem({ item }) {
+/* 문항을 블록(부분) 단위로 쪼갬 — 한 단에 안 들어가는 문항은 이 블록들을 좌·우 단에 나눠 배치 */
+export function buildParts(item) {
   const stem = item.stem && (
     <p className="stem">{parse(item.stem)}{item.pts && <span className="pt"> [{item.pts}]</span>}</p>
   );
-  return (
-    <div className="xitem">
+  const parts = [];
+  parts.push(
+    <React.Fragment key="head">
       <div className="meta">
         {item.source && <><span>출처 <b>{item.source}</b></span><span>·</span></>}
         {item.type && <><span>{item.type}</span><span>·</span></>}
         {item.transform && <span className="tf">{item.transform}</span>}
         {item.stars != null && <Stars n={item.stars} />}
       </div>
-
       {item.setLabel && <p className="setlbl">{parse(item.setLabel)}</p>}
       {!item.stemAfter && stem}
       {item.passageRef && <p className="setref">{parse(item.passageRef)}</p>}
-      {item.given && <Passage text={item.given} className="given" style={{ lineHeight: 1.9 }} />}
-      {item.passage && <Passage text={item.passage} />}
-      {item.summary && (
-        <>
-          <p className="arrow">⬇</p>
-          <Passage text={item.summary} style={{ lineHeight: 1.9 }} />
-        </>
-      )}
-      {item.bogi && <Bogi bogi={item.bogi} title={item.bogiTitle} />}
-      {item.stemAfter && stem}
-
-      {item.table && <AbcTable item={item} />}
-      {item.choices && <Choices item={item} />}
-
-      {item.cond && item.cond.length > 0 && (
-        <div className="cond">
-          <p className="t">&lt;조 건&gt;</p>
-          <ul>{item.cond.map((c, i) => <li key={i}>{parse(c)}</li>)}</ul>
-        </div>
-      )}
-      {item.answerLine && (
-        <p className="ansrow"><span className="arr">➡</span><span className="line">{parse(item.answerLine)}</span></p>
-      )}
-      {item.subs && <Subs subs={item.subs} />}
-
-      {item.sol && (
-        <div className="sol">
-          <span className="lbl">해설</span>
-          <div className="body">
-            {item.sol.ans && <p className="ans">{parse(item.sol.ans)}{item.sol.alt && <span className="alt"> — {parse(item.sol.alt)}</span>}</p>}
-            {item.sol.cm && <p className="cm">{parse(item.sol.cm)}</p>}
-          </div>
-        </div>
-      )}
+    </React.Fragment>
+  );
+  if (item.given) parts.push(<Passage key="given" text={item.given} className="given" style={{ lineHeight: 1.9 }} />);
+  if (item.passage) parts.push(<Passage key="passage" text={item.passage} />);
+  if (item.summary) parts.push(<React.Fragment key="summary"><p className="arrow">⬇</p><Passage text={item.summary} style={{ lineHeight: 1.9 }} /></React.Fragment>);
+  if (item.bogi) parts.push(<Bogi key="bogi" bogi={item.bogi} title={item.bogiTitle} />);
+  if (item.stemAfter && stem) parts.push(<React.Fragment key="stem2">{stem}</React.Fragment>);
+  if (item.table) parts.push(<AbcTable key="table" item={item} />);
+  if (item.choices) parts.push(<Choices key="choices" item={item} />);
+  if (item.cond && item.cond.length > 0) parts.push(
+    <div className="cond" key="cond"><p className="t">&lt;조 건&gt;</p><ul>{item.cond.map((c, i) => <li key={i}>{parse(c)}</li>)}</ul></div>
+  );
+  if (item.answerLine) parts.push(<p className="ansrow" key="ans"><span className="arr">➡</span><span className="line">{parse(item.answerLine)}</span></p>);
+  if (item.subs) parts.push(<Subs key="subs" subs={item.subs} />);
+  if (item.sol) parts.push(
+    <div className="sol" key="sol">
+      <span className="lbl">해설</span>
+      <div className="body">
+        {item.sol.ans && <p className="ans">{parse(item.sol.ans)}{item.sol.alt && <span className="alt"> — {parse(item.sol.alt)}</span>}</p>}
+        {item.sol.cm && <p className="cm">{parse(item.sol.cm)}</p>}
+      </div>
     </div>
   );
+  return parts;
+}
+
+export function ExplainItem({ item }) {
+  return <div className="xitem">{buildParts(item)}</div>;
 }
 
 function Sheet({ header, no, cols }) {
@@ -169,7 +162,8 @@ function Sheet({ header, no, cols }) {
           {cols.map((col, ci) => (
             <div className="col" key={ci}>
               {col.map((u) => (
-                <div className="xwrap" key={u.key} style={u.zoom < 1 ? { zoom: u.zoom } : undefined}>
+                <div className={"xwrap" + (u.part ? " xpart-wrap" : "")} key={u.key} style={u.zoom < 1 ? { zoom: u.zoom } : undefined}>
+                  {u.cont && <p className="xcont">▶ {u.label} 이어서</p>}
                   {u.el}
                 </div>
               ))}
@@ -182,38 +176,54 @@ function Sheet({ header, no, cols }) {
   );
 }
 
-/* 단(column) 채우기: 순서대로, 안 들어가면 다음 단. 한 단보다 큰 문항은 축소(최소 MIN_ZOOM) */
-function packColumns(units, heights, avail) {
+/* 단 채우기.
+   1) 문항이 한 단에 들어가면 그대로
+   2) 조금 넘치면 MIN_ZOOM까지만 축소
+   3) 그래도 안 들어가면: 새 페이지로 넘기고, 문항의 블록들을 좌단→우단 순으로 나눠 배치 */
+function packColumns(items, measured, avail) {
   const columns = [];
   let cur = [], used = 0;
   const warnings = [];
-  units.forEach((u, i) => {
-    let h = heights[i];
-    let zoom = 1;
-    if (h > avail) {
-      zoom = Math.max(MIN_ZOOM, Math.floor((avail / h) * 50) / 50);
-      h = h * zoom;
-      if (h > avail) warnings.push(u.label + " 문항이 한 단보다 깁니다 — 지문을 더 생략하거나 설명을 줄이세요.");
-    }
+  const closeCol = () => { if (cur.length) { columns.push(cur); } cur = []; used = 0; };
+  const push = (u, h) => {
     const need = cur.length === 0 ? h : used + ITEM_GAP + h;
-    if (cur.length > 0 && need > avail) {
-      columns.push(cur); cur = []; used = 0;
-    }
-    cur.push({ ...u, zoom });
+    if (cur.length > 0 && need > avail) closeCol();
+    if (cur.length === 0 && u.partIndex > 0) u.cont = true;
+    cur.push(u);
     used = cur.length === 1 ? h : used + ITEM_GAP + h;
+  };
+
+  items.forEach((it, i) => {
+    const m = measured[i];
+    const H = m.total;
+    const key = "it" + i;
+    const label = (it.no || i + 1) + "번";
+    if (H <= avail) { push({ key, label, el: <ExplainItem item={it} />, zoom: 1 }, H); return; }
+    const z = Math.max(MIN_ZOOM, Math.floor((avail / H) * 100) / 100);
+    if (H * z <= avail) { push({ key, label, el: <ExplainItem item={it} />, zoom: z }, H * z); return; }
+
+    /* 3) 새 페이지 + 블록 분할 */
+    closeCol();
+    if (columns.length % 2 === 1) columns.push([]);
+    const parts = buildParts(it);
+    parts.forEach((p, pi) => {
+      let ph = m.parts[pi] || 0;
+      let pz = 1;
+      if (ph > avail) {
+        pz = Math.max(MIN_ZOOM, Math.floor((avail / ph) * 100) / 100);
+        if (ph * pz > avail) warnings.push(`${label}: 한 덩어리(지문·보기 등)가 단 하나보다 깁니다 — 지문을 더 [skip]하세요.`);
+        ph = ph * pz;
+      }
+      push({ key: key + "p" + pi, label, part: true, partIndex: pi, zoom: pz, el: <div className="xitem">{p}</div> }, ph);
+    });
   });
-  if (cur.length) columns.push(cur);
+  closeCol();
   return { columns, warnings };
 }
 
 export default function Explain({ data, startPage, onWarnings }) {
   const header = data.examHeader || data.title || "";
   const items = data.items || [];
-  const units = items.map((it, i) => ({
-    key: "it" + i,
-    label: (it.no || i + 1) + "번",
-    el: <ExplainItem item={it} />
-  }));
 
   const [layout, setLayout] = useState(null);
   const measureRef = useRef(null);
@@ -227,8 +237,11 @@ export default function Explain({ data, startPage, onWarnings }) {
       let avail = colEl.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
       if (!avail || avail < 100) avail = 960;
       avail = avail * 0.99;
-      const hs = Array.from(measureRef.current.children).map((c) => c.offsetHeight);
-      const { columns, warnings } = packColumns(units, hs, avail);
+      const measured = Array.from(measureRef.current.children).map((w) => ({
+        total: w.offsetHeight,
+        parts: Array.from(w.querySelectorAll(":scope > .xitem > .xpart")).map((c) => c.offsetHeight)
+      }));
+      const { columns, warnings } = packColumns(items, measured, avail);
       const pages = [];
       for (let i = 0; i < columns.length; i += 2) pages.push([columns[i], columns[i + 1] || []]);
       setLayout(pages);
@@ -241,7 +254,7 @@ export default function Explain({ data, startPage, onWarnings }) {
 
   return (
     <div className="xs">
-      {/* 측정용 숨김 영역: 실제 단 폭으로 문항 높이 측정 */}
+      {/* 측정용 숨김 영역: 실제 단 폭으로 문항 전체·블록별 높이 측정 */}
       <div style={{ position: "absolute", visibility: "hidden", left: "-9999px", top: 0 }} aria-hidden="true">
         <div className="sheet">
           <div className="frame">
@@ -249,7 +262,11 @@ export default function Explain({ data, startPage, onWarnings }) {
             <div className="cols">
               <div className="col" ref={probeRef}>
                 <div ref={measureRef}>
-                  {units.map((u) => <div className="xwrap" key={u.key}>{u.el}</div>)}
+                  {items.map((it, i) => (
+                    <div className="xwrap" key={"m" + i}>
+                      <div className="xitem">{buildParts(it).map((p, pi) => <div className="xpart" key={pi}>{p}</div>)}</div>
+                    </div>
+                  ))}
                 </div>
               </div>
               <div className="col"></div>
