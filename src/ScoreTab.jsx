@@ -188,7 +188,8 @@ function InputView({ students, exams, go }) {
     showAll || !exam || ((!exam.school || s.school === exam.school) && (!exam.grade || String(s.grade) === String(exam.grade))));
   const byStudent = Object.fromEntries(scores.map((s) => [s.studentId, s]));
   const max = exam ? examMax(exam) : null;
-  const doneCount = roster.filter((s) => byStudent[s.id]).length;
+  const doneCount = roster.filter((s) => byStudent[s.id] && !byStudent[s.id].subjPending).length;
+  const pendingCount = roster.filter((s) => byStudent[s.id] && byStudent[s.id].subjPending).length;
 
   const nextAfter = (id) => {
     const i = roster.findIndex((s) => s.id === id);
@@ -202,7 +203,7 @@ function InputView({ students, exams, go }) {
       <ExamPicker exams={exams} examId={examId} onChange={setExamId} />
       {exam && (
         <div className="panel-row">
-          <span className="sc-note">만점 {max.total} (객관식 {max.obj} · 서술형 {max.subj}) · 입력 {doneCount}/{roster.length}명{exam.reportId ? "" : " · 리포트 미연결(문항별 체크 불가)"}</span>
+          <span className="sc-note">만점 {max.total} (객관식 {max.obj} · 서술형 {max.subj}) · 입력 {doneCount}/{roster.length}명{pendingCount ? ` (서술형 보류 ${pendingCount}명)` : ""}{exam.reportId ? "" : " · 리포트 미연결(문항별 체크 불가)"}</span>
           <span className="spacer" />
           <label className="sc-check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> 다른 학교·학년 학생도 보기</label>
         </div>
@@ -224,13 +225,13 @@ function InputView({ students, exams, go }) {
                 <React.Fragment key={s.id}>
                   <tr className={editId === s.id ? "sc-editing" : ""}>
                     <td><b>{s.name}</b> <span className="sc-dim">{s.school} {s.grade}학년</span></td>
-                    <td>{sc ? (MODES.find((m) => m.id === sc.mode) || {}).label : <span className="sc-dim">미입력</span>}</td>
+                    <td>{sc ? <>{(MODES.find((m) => m.id === sc.mode) || {}).label}{sc.subjPending && <span className="sc-pend">서술형 보류</span>}</> : <span className="sc-dim">미입력</span>}</td>
                     <td className="num">{sc ? fmt(sc.obj) : ""}</td>
-                    <td className="num">{sc ? fmt(sc.subj) : ""}</td>
-                    <td className="num"><b>{sc ? fmt(sc.total) : ""}</b></td>
+                    <td className="num">{sc ? (sc.subjPending ? <span className="sc-dim">보류</span> : fmt(sc.subj)) : ""}</td>
+                    <td className="num"><b>{sc ? fmt(sc.total) : ""}</b>{sc && sc.subjPending && <span className="sc-dim"> (객관식만)</span>}</td>
                     <td className="acts">
-                      <button className={"btn sm" + (sc ? "" : " primary")} onClick={() => setEditId(editId === s.id ? null : s.id)}>
-                        {editId === s.id ? "닫기" : sc ? "수정" : "입력"}
+                      <button className={"btn sm" + (sc && !sc.subjPending ? "" : " primary")} onClick={() => setEditId(editId === s.id ? null : s.id)}>
+                        {editId === s.id ? "닫기" : sc ? (sc.subjPending ? "서술형 입력" : "수정") : "입력"}
                       </button>
                     </td>
                   </tr>
@@ -260,17 +261,18 @@ function ScoreEditor({ exam, student, existing, onSaved }) {
   const [obj, setObj] = useState(existing && existing.obj != null ? existing.obj : "");
   const [subj, setSubj] = useState(existing && existing.subj != null ? existing.subj : "");
   const [total, setTotal] = useState(existing && existing.total != null ? existing.total : "");
+  const [subjPending, setSubjPending] = useState(!!(existing && existing.subjPending));
   const [busy, setBusy] = useState(false);
 
   const objItems = (exam.items || []).filter((i) => i.kind === "obj");
   const subjItems = (exam.items || []).filter((i) => i.kind === "subj");
-  const preview = buildScore(exam, mode, { objWrong, subjEarned, obj, subj, total });
+  const preview = buildScore(exam, mode, { objWrong, subjEarned, obj, subj, total, subjPending });
 
   const toggle = (k) => setObjWrong((w) => (w.includes(k) ? w.filter((x) => x !== k) : [...w, k]));
   const setEarn = (k, v) => setSubjEarned((m) => ({ ...m, [k]: v }));
 
   const save = async (goNext) => {
-    if (mode !== "items" && (mode === "total" ? total === "" : obj === "" && subj === "")) { alert("점수를 입력하세요."); return; }
+    if (mode !== "items" && (mode === "total" ? total === "" : obj === "" && (subj === "" && !subjPending))) { alert("점수를 입력하세요."); return; }
     setBusy(true);
     try { await saveScore(exam.id, student.id, preview); await onSaved(goNext); }
     catch (e) { alert("저장 실패: " + e.message); }
@@ -293,6 +295,12 @@ function ScoreEditor({ exam, student, existing, onSaved }) {
           ))}
         </div>
         {!hasItems && <span className="sc-dim">리포트와 연결되지 않은 시험이라 문항별 체크는 쓸 수 없어요.</span>}
+        {mode !== "total" && (
+          <label className={"sc-check sc-pendchk" + (subjPending ? " on" : "")}>
+            <input type="checkbox" checked={subjPending} onChange={(e) => setSubjPending(e.target.checked)} />
+            서술형 보류 (채점 전 — 객관식만 저장)
+          </label>
+        )}
       </div>
 
       {mode === "items" && (
@@ -305,8 +313,8 @@ function ScoreEditor({ exam, student, existing, onSaved }) {
               </button>
             ))}
           </div>
-          <p className="sc-label">서술형 — 받은 점수 (비워두면 만점)</p>
-          <div className="sc-subj">
+          <p className="sc-label">서술형 — 받은 점수 (비워두면 만점){subjPending && <span className="sc-dim"> · 보류 중: 저장 시 서술형은 반영되지 않음</span>}</p>
+          <div className={"sc-subj" + (subjPending ? " sc-muted" : "")}>
             {subjItems.map((it) => {
               const v = subjEarned[it.key];
               const full = v == null || v === "" || num(v) >= num(it.pts);
@@ -326,7 +334,7 @@ function ScoreEditor({ exam, student, existing, onSaved }) {
       {mode === "split" && (
         <div className="panel-row">
           <label className="sc-field">객관식 <input type="number" step="0.1" value={obj} onChange={(e) => setObj(e.target.value)} /></label>
-          <label className="sc-field">서술형 <input type="number" step="0.1" value={subj} onChange={(e) => setSubj(e.target.value)} /></label>
+          <label className={"sc-field" + (subjPending ? " sc-muted" : "")}>서술형 <input type="number" step="0.1" value={subj} disabled={subjPending} onChange={(e) => setSubj(e.target.value)} /></label>
         </div>
       )}
       {mode === "total" && (
@@ -337,7 +345,7 @@ function ScoreEditor({ exam, student, existing, onSaved }) {
 
       <div className="panel-row sc-editor-foot">
         <span className="sc-sum">
-          {mode !== "total" && <>객관식 <b>{preview.obj}</b> · 서술형 <b>{preview.subj}</b> · </>}총점 <b className="sc-total">{preview.total}</b>
+          {mode !== "total" && <>객관식 <b>{preview.obj}</b> · 서술형 <b>{subjPending ? "보류" : preview.subj}</b> · </>}{subjPending ? "객관식 합계" : "총점"} <b className="sc-total">{preview.total}</b>
         </span>
         <span className="spacer" />
         {existing && <button className="btn sm" onClick={remove}>삭제</button>}
@@ -393,7 +401,7 @@ function RateView({ exams, students, onReportUpdated, onPrint }) {
             {msg && <span className="busy">{msg}</span>}
           </div>
           <div className="sc-stats">
-            <Stat k="점수 입력" v={`${st.n}명`} />
+            <Stat k="점수 입력" v={`${st.n}명${st.pending ? ` (+보류 ${st.pending})` : ""}`} />
             <Stat k="문항 체크" v={`${st.nItems}명`} />
             <Stat k="평균" v={fmt(st.avg)} />
             <Stat k="객관식 평균" v={fmt(st.objAvg)} />
@@ -404,7 +412,7 @@ function RateView({ exams, students, onReportUpdated, onPrint }) {
           {exam.items && exam.items.length > 0 && (
             <>
               <div className="panel-row">
-                <span className="sc-dim">오답률 = 문항별 체크로 입력한 {st.nItems}명 중 틀린(서술형은 만점 못 받은) 비율</span>
+                <span className="sc-dim">오답률 = 문항별 체크 {st.nItems}명 기준 (서술형은 채점 완료 {st.nItemsSubj}명 기준, 보류 학생 제외)</span>
                 <span className="spacer" />
                 <div className="sc-seg">
                   <button className={"sc-seg-btn" + (sort === "no" ? " on" : "")} onClick={() => setSort("no")}>번호순</button>
@@ -430,7 +438,7 @@ function RateTable({ rows, nItems, compact }) {
             <td><b>{r.key}{r.kind === "obj" ? "번" : ""}</b></td>
             <td className="sc-dim">{r.type}</td>
             <td className="num">{r.pts}</td>
-            <td className="num">{nItems ? `${r.wrong}/${nItems}` : "–"}</td>
+            <td className="num">{r.n ? `${r.wrong}/${r.n}` : "–"}</td>
             <td>{r.rate != null ? (
               <div className="sc-bar"><div className={"sc-bar-fill" + (r.rate >= 50 ? " hot" : "")} style={{ width: r.rate + "%" }} /><span>{r.rate}%</span></div>
             ) : "–"}</td>

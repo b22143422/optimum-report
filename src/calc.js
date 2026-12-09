@@ -49,6 +49,16 @@ export const examLabel = (e) =>
 /* 입력값 → 저장할 점수 레코드 (obj·subj·total 계산 포함)
    mode: "items"(문항별 체크) | "split"(객관식·서술형 점수) | "total"(총점만) */
 export function buildScore(exam, mode, input) {
+  const pending = !!input.subjPending;
+  const r = buildScoreCore(exam, mode, input);
+  if (pending && mode !== "total") {
+    /* 서술형 보류: 객관식만 확정, 서술형은 0으로 두고 표시 */
+    return { ...r, subj: 0, subjEarned: {}, total: r1(num(r.obj)), subjPending: true };
+  }
+  return { ...r, subjPending: false };
+}
+
+function buildScoreCore(exam, mode, input) {
   if (mode === "items") {
     const objWrong = input.objWrong || [];
     const subjEarned = {};
@@ -77,14 +87,19 @@ const avg = (arr) => (arr.length ? r1(arr.reduce((s, x) => s + x, 0) / arr.lengt
 
 /* 시험 1회차 통계 */
 export function examStats(exam, scores) {
-  const totals = scores.filter((s) => s.total != null).map((s) => num(s.total));
+  const done = scores.filter((s) => !s.subjPending);
+  const pendingCount = scores.length - done.length;
+  const totals = done.filter((s) => s.total != null).map((s) => num(s.total));
   const objs = scores.filter((s) => s.mode !== "total" && s.obj != null).map((s) => num(s.obj));
-  const subjs = scores.filter((s) => s.mode !== "total" && s.subj != null).map((s) => num(s.subj));
+  const subjs = done.filter((s) => s.mode !== "total" && s.subj != null).map((s) => num(s.subj));
   const detailed = scores.filter((s) => s.mode === "items");
+  const detailedDone = detailed.filter((s) => !s.subjPending);
   const nItems = detailed.length;
+  const nItemsSubj = detailedDone.length;
   const rows = (exam.items || []).map((it) => {
     let wrong = 0, earnedSum = 0;
-    detailed.forEach((s) => {
+    const pool = it.kind === "obj" ? detailed : detailedDone;
+    pool.forEach((s) => {
       if (it.kind === "obj") {
         if ((s.objWrong || []).includes(it.key)) wrong++;
       } else {
@@ -93,18 +108,22 @@ export function examStats(exam, scores) {
         if (e < num(it.pts)) wrong++;
       }
     });
+    const n = pool.length;
     return {
       ...it,
       wrong,
-      rate: nItems ? Math.round((wrong / nItems) * 100) : null,
-      earnRate: it.kind === "subj" && nItems && num(it.pts) ? Math.round((earnedSum / (nItems * num(it.pts))) * 100) : null
+      n,
+      rate: n ? Math.round((wrong / n) * 100) : null,
+      earnRate: it.kind === "subj" && n && num(it.pts) ? Math.round((earnedSum / (n * num(it.pts))) * 100) : null
     };
   });
   const errorRate = {};
   if (nItems) rows.forEach((r) => { errorRate[r.key] = r.rate; });
   return {
     n: totals.length,
+    pending: pendingCount,
     nItems,
+    nItemsSubj,
     avg: avg(totals),
     objAvg: avg(objs),
     subjAvg: avg(subjs),
