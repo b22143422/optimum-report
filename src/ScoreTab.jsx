@@ -9,7 +9,7 @@ import {
   applyStatsToReport
 } from "./scoreDb.js";
 import { listReports } from "./firebase.js";
-import { buildScore, examStats, examMax, examLabel, itemsFromReport, metaFromTitle, rankOf, num, r1 } from "./calc.js";
+import { buildScore, examStats, examMax, examLabel, itemsFromReport, metaFromTitle, rankOf, num, r1, objModeOf, subjModeOf } from "./calc.js";
 
 const SUBS = [
   { id: "input", label: "점수 기록" },
@@ -17,11 +17,14 @@ const SUBS = [
   { id: "student", label: "학생별 지표" },
   { id: "manage", label: "등록 (학생 / 시험)" }
 ];
-const MODES = [
-  { id: "items", label: "문항별 체크" },
-  { id: "split", label: "객관식·서술형 점수" },
-  { id: "total", label: "총점만" }
-];
+const modeText = (sc) => {
+  if (!sc) return "";
+  if (sc.mode === "total") return "총점만";
+  const o = objModeOf(sc) === "items" ? "문항별" : "점수";
+  const sm = subjModeOf(sc);
+  const su = sm === "pending" ? "보류" : sm === "items" ? "문항별" : "점수";
+  return `객 ${o} · 서 ${su}`;
+};
 const fmt = (x) => (x == null || x === "" ? "–" : String(x));
 const today = () => new Date().toISOString().slice(0, 10).replace(/-/g, ".");
 const ko = (a, b) => String(a || "").localeCompare(String(b || ""), "ko");
@@ -191,12 +194,6 @@ function InputView({ students, exams, go }) {
   const doneCount = roster.filter((s) => byStudent[s.id] && !byStudent[s.id].subjPending).length;
   const pendingCount = roster.filter((s) => byStudent[s.id] && byStudent[s.id].subjPending).length;
 
-  const nextAfter = (id) => {
-    const i = roster.findIndex((s) => s.id === id);
-    const rest = roster.slice(i + 1).concat(roster.slice(0, i));
-    const nx = rest.find((s) => !byStudent[s.id]);
-    return nx ? nx.id : null;
-  };
 
   return (
     <div className="panel">
@@ -225,7 +222,7 @@ function InputView({ students, exams, go }) {
                 <React.Fragment key={s.id}>
                   <tr className={editId === s.id ? "sc-editing" : ""}>
                     <td><b>{s.name}</b> <span className="sc-dim">{s.school} {s.grade}학년</span></td>
-                    <td>{sc ? <>{(MODES.find((m) => m.id === sc.mode) || {}).label}{sc.subjPending && <span className="sc-pend">서술형 보류</span>}</> : <span className="sc-dim">미입력</span>}</td>
+                    <td>{sc ? <>{modeText(sc)}{sc.subjPending && <span className="sc-pend">서술형 보류</span>}</> : <span className="sc-dim">미입력</span>}</td>
                     <td className="num">{sc ? fmt(sc.obj) : ""}</td>
                     <td className="num">{sc ? (sc.subjPending ? <span className="sc-dim">보류</span> : fmt(sc.subj)) : ""}</td>
                     <td className="num"><b>{sc ? fmt(sc.total) : ""}</b>{sc && sc.subjPending && <span className="sc-dim"> (객관식만)</span>}</td>
@@ -239,7 +236,8 @@ function InputView({ students, exams, go }) {
                     <tr className="sc-editor-row">
                       <td colSpan={6}>
                         <ScoreEditor exam={exam} student={s} existing={sc}
-                          onSaved={async (goNext) => { await loadScores(); setEditId(goNext ? nextAfter(s.id) : null); }} />
+                          onSaved={async () => { await loadScores(); setEditId(null); }}
+                          onCancel={() => setEditId(null)} />
                       </td>
                     </tr>
                   )}
@@ -253,104 +251,128 @@ function InputView({ students, exams, go }) {
   );
 }
 
-function ScoreEditor({ exam, student, existing, onSaved }) {
+function ScoreEditor({ exam, student, existing, onSaved, onCancel }) {
   const hasItems = exam.items && exam.items.length > 0;
-  const [mode, setMode] = useState(existing ? existing.mode : hasItems ? "items" : "split");
-  const [objWrong, setObjWrong] = useState(existing && existing.objWrong ? existing.objWrong : []);
-  const [subjEarned, setSubjEarned] = useState(existing && existing.subjEarned ? { ...existing.subjEarned } : {});
-  const [obj, setObj] = useState(existing && existing.obj != null ? existing.obj : "");
-  const [subj, setSubj] = useState(existing && existing.subj != null ? existing.subj : "");
-  const [total, setTotal] = useState(existing && existing.total != null ? existing.total : "");
-  const [subjPending, setSubjPending] = useState(!!(existing && existing.subjPending));
+  const ex = existing || {};
+  const [isTotal, setIsTotal] = useState(ex.mode === "total");
+  const [objMode, setObjMode] = useState(existing ? (objModeOf(ex) === "score" ? "score" : "items") : hasItems ? "items" : "score");
+  const [subjMode, setSubjMode] = useState(existing ? (["pending", "score", "items"].includes(subjModeOf(ex)) ? subjModeOf(ex) : "items") : hasItems ? "items" : "score");
+  const [objWrong, setObjWrong] = useState(ex.objWrong || []);
+  const [subjEarned, setSubjEarned] = useState(ex.subjEarned ? { ...ex.subjEarned } : {});
+  const [obj, setObj] = useState(ex.obj != null ? ex.obj : "");
+  const [subj, setSubj] = useState(ex.subj != null && !ex.subjPending ? ex.subj : "");
+  const [total, setTotal] = useState(ex.total != null ? ex.total : "");
   const [busy, setBusy] = useState(false);
 
   const objItems = (exam.items || []).filter((i) => i.kind === "obj");
   const subjItems = (exam.items || []).filter((i) => i.kind === "subj");
-  const preview = buildScore(exam, mode, { objWrong, subjEarned, obj, subj, total, subjPending });
+  const preview = buildScore(exam, isTotal ? "total" : "mixed", { objMode, subjMode, objWrong, subjEarned, obj, subj, total });
 
   const toggle = (k) => setObjWrong((w) => (w.includes(k) ? w.filter((x) => x !== k) : [...w, k]));
   const setEarn = (k, v) => setSubjEarned((m) => ({ ...m, [k]: v }));
 
-  const save = async (goNext) => {
-    if (mode !== "items" && (mode === "total" ? total === "" : obj === "" && (subj === "" && !subjPending))) { alert("점수를 입력하세요."); return; }
+  const save = async () => {
+    if (isTotal && total === "") { alert("총점을 입력하세요."); return; }
+    if (!isTotal && objMode === "score" && obj === "") { alert("객관식 점수를 입력하세요."); return; }
+    if (!isTotal && subjMode === "score" && subj === "") { alert("서술형 점수를 입력하세요. (아직 모르면 '보류')"); return; }
     setBusy(true);
-    try { await saveScore(exam.id, student.id, preview); await onSaved(goNext); }
+    try { await saveScore(exam.id, student.id, preview); await onSaved(); }
     catch (e) { alert("저장 실패: " + e.message); }
     setBusy(false);
   };
   const remove = async () => {
     if (!window.confirm(`${student.name} 점수를 삭제할까요?`)) return;
     await deleteScore(exam.id, student.id);
-    await onSaved(false);
+    await onSaved();
   };
+
+  const Seg = ({ value, onChange, opts }) => (
+    <div className="sc-seg">
+      {opts.map((o) => (
+        <button key={o.id} disabled={o.disabled} className={"sc-seg-btn" + (value === o.id ? " on" : "") + (o.id === "pending" && value === o.id ? " warn" : "")} onClick={() => onChange(o.id)}>{o.label}</button>
+      ))}
+    </div>
+  );
 
   return (
     <div className="sc-editor">
-      <div className="panel-row">
-        <b>{student.name}</b>
-        <div className="sc-seg">
-          {MODES.map((m) => (
-            <button key={m.id} disabled={m.id === "items" && !hasItems}
-              className={"sc-seg-btn" + (mode === m.id ? " on" : "")} onClick={() => setMode(m.id)}>{m.label}</button>
-          ))}
-        </div>
-        {!hasItems && <span className="sc-dim">리포트와 연결되지 않은 시험이라 문항별 체크는 쓸 수 없어요.</span>}
-        {mode !== "total" && (
-          <label className={"sc-check sc-pendchk" + (subjPending ? " on" : "")}>
-            <input type="checkbox" checked={subjPending} onChange={(e) => setSubjPending(e.target.checked)} />
-            서술형 보류 (채점 전 — 객관식만 저장)
-          </label>
-        )}
-      </div>
+      <div className="panel-row"><b>{student.name}</b>{!hasItems && <span className="sc-dim">리포트와 연결되지 않은 시험이라 문항별 입력은 쓸 수 없어요.</span>}</div>
 
-      {mode === "items" && (
+      {!isTotal && (
         <>
-          <p className="sc-label">객관식 — 틀린 문항을 누르세요</p>
-          <div className="sc-qgrid">
-            {objItems.map((it) => (
-              <button key={it.key} className={"sc-q" + (objWrong.includes(it.key) ? " wrong" : "")} onClick={() => toggle(it.key)} title={`${it.type} · ${it.pts}점`}>
-                <span className="sc-q-no">{it.key}</span><span className="sc-q-pts">{it.pts}</span>
-              </button>
-            ))}
-          </div>
-          <p className="sc-label">서술형 — 받은 점수 (비워두면 만점){subjPending && <span className="sc-dim"> · 보류 중: 저장 시 서술형은 반영되지 않음</span>}</p>
-          <div className={"sc-subj" + (subjPending ? " sc-muted" : "")}>
-            {subjItems.map((it) => {
-              const v = subjEarned[it.key];
-              const full = v == null || v === "" || num(v) >= num(it.pts);
-              return (
-                <div key={it.key} className={"sc-subj-row" + (full ? "" : " wrong")}>
-                  <span className="sc-q-no">{it.key}</span>
-                  <input type="number" step="0.1" min="0" max={it.pts} value={v ?? ""} placeholder={String(it.pts)} onChange={(e) => setEarn(it.key, e.target.value)} />
-                  <span className="sc-dim">/ {it.pts}</span>
-                  <button className="btn sm" onClick={() => setEarn(it.key, 0)}>0</button>
-                  <button className="btn sm" onClick={() => setEarn(it.key, "")}>만점</button>
+          <div className="sc-block">
+            <div className="panel-row sc-block-head">
+              <span className="sc-label">객관식</span>
+              <Seg value={objMode} onChange={setObjMode} opts={[{ id: "items", label: "문항별 체크", disabled: !hasItems }, { id: "score", label: "점수만" }]} />
+            </div>
+            {objMode === "items" ? (
+              <>
+                <p className="sc-hint">틀린 문항을 누르세요</p>
+                <div className="sc-qgrid">
+                  {objItems.map((it) => (
+                    <button key={it.key} className={"sc-q" + (objWrong.includes(it.key) ? " wrong" : "")} onClick={() => toggle(it.key)} title={`${it.type} · ${it.pts}점`}>
+                      <span className="sc-q-no">{it.key}</span><span className="sc-q-pts">{it.pts}</span>
+                    </button>
+                  ))}
                 </div>
-              );
-            })}
+              </>
+            ) : (
+              <div className="panel-row"><label className="sc-field">객관식 점수 <input type="number" step="0.1" value={obj} onChange={(e) => setObj(e.target.value)} /></label></div>
+            )}
+          </div>
+
+          <div className="sc-block">
+            <div className="panel-row sc-block-head">
+              <span className="sc-label">서술형</span>
+              <Seg value={subjMode} onChange={setSubjMode} opts={[{ id: "items", label: "문항별", disabled: !hasItems }, { id: "score", label: "점수만" }, { id: "pending", label: "보류 (채점 전)" }]} />
+            </div>
+            {subjMode === "items" && (
+              <>
+                <p className="sc-hint">받은 점수 (비워두면 만점)</p>
+                <div className="sc-subj">
+                  {subjItems.map((it) => {
+                    const v = subjEarned[it.key];
+                    const full = v == null || v === "" || num(v) >= num(it.pts);
+                    return (
+                      <div key={it.key} className={"sc-subj-row" + (full ? "" : " wrong")}>
+                        <span className="sc-q-no">{it.key}</span>
+                        <input type="number" step="0.1" min="0" max={it.pts} value={v ?? ""} placeholder={String(it.pts)} onChange={(e) => setEarn(it.key, e.target.value)} />
+                        <span className="sc-dim">/ {it.pts}</span>
+                        <button className="btn sm" onClick={() => setEarn(it.key, 0)}>0</button>
+                        <button className="btn sm" onClick={() => setEarn(it.key, "")}>만점</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            {subjMode === "score" && (
+              <div className="panel-row"><label className="sc-field">서술형 점수 <input type="number" step="0.1" value={subj} onChange={(e) => setSubj(e.target.value)} /></label></div>
+            )}
+            {subjMode === "pending" && <p className="sc-hint sc-pendnote">서술형은 아직 반영하지 않음 — 채점 후 다시 열어 입력</p>}
           </div>
         </>
       )}
-      {mode === "split" && (
-        <div className="panel-row">
-          <label className="sc-field">객관식 <input type="number" step="0.1" value={obj} onChange={(e) => setObj(e.target.value)} /></label>
-          <label className={"sc-field" + (subjPending ? " sc-muted" : "")}>서술형 <input type="number" step="0.1" value={subj} disabled={subjPending} onChange={(e) => setSubj(e.target.value)} /></label>
-        </div>
-      )}
-      {mode === "total" && (
-        <div className="panel-row">
-          <label className="sc-field">총점 <input type="number" step="0.1" value={total} onChange={(e) => setTotal(e.target.value)} /></label>
+
+      {isTotal && (
+        <div className="sc-block">
+          <div className="panel-row"><label className="sc-field">총점 <input type="number" step="0.1" value={total} onChange={(e) => setTotal(e.target.value)} /></label></div>
         </div>
       )}
 
+      <div className="panel-row">
+        <label className="sc-check"><input type="checkbox" checked={isTotal} onChange={(e) => setIsTotal(e.target.checked)} /> 세부 점수 없이 총점만 입력</label>
+      </div>
+
       <div className="panel-row sc-editor-foot">
         <span className="sc-sum">
-          {mode !== "total" && <>객관식 <b>{preview.obj}</b> · 서술형 <b>{subjPending ? "보류" : preview.subj}</b> · </>}{subjPending ? "객관식 합계" : "총점"} <b className="sc-total">{preview.total}</b>
+          {!isTotal && <>객관식 <b>{preview.obj}</b> · 서술형 <b>{subjMode === "pending" ? "보류" : preview.subj}</b> · </>}
+          {!isTotal && subjMode === "pending" ? "객관식 합계" : "총점"} <b className="sc-total">{preview.total}</b>
         </span>
         <span className="spacer" />
         {existing && <button className="btn sm" onClick={remove}>삭제</button>}
-        <button className="btn sm" disabled={busy} onClick={() => save(false)}>저장</button>
-        <button className="btn sm primary" disabled={busy} onClick={() => save(true)}>저장 후 다음 학생</button>
+        <button className="btn sm" onClick={onCancel}>취소</button>
+        <button className="btn sm primary" disabled={busy} onClick={save}>저장</button>
       </div>
     </div>
   );

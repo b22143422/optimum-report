@@ -47,41 +47,42 @@ export const examLabel = (e) =>
   `${e.year || ""} ${e.school || ""}${e.grade ? e.grade : ""} ${e.semester ? e.semester + "학기" : ""} ${e.round ? e.round + "차" : ""} ${e.subject || ""}`.replace(/\s+/g, " ").trim();
 
 /* 입력값 → 저장할 점수 레코드 (obj·subj·total 계산 포함)
-   mode: "items"(문항별 체크) | "split"(객관식·서술형 점수) | "total"(총점만) */
+   input.objMode: "items"(문항별 체크) | "score"(점수만)
+   input.subjMode: "items" | "score" | "pending"(보류)
+   mode(저장값): "total"(총점만) | "items"(둘 중 하나라도 문항별) | "split"(둘 다 점수만) */
 export function buildScore(exam, mode, input) {
-  const pending = !!input.subjPending;
-  const r = buildScoreCore(exam, mode, input);
-  if (pending && mode !== "total") {
-    /* 서술형 보류: 객관식만 확정, 서술형은 0으로 두고 표시 */
-    return { ...r, subj: 0, subjEarned: {}, total: r1(num(r.obj)), subjPending: true };
-  }
-  return { ...r, subjPending: false };
+  if (mode === "total") return { mode: "total", total: r1(num(input.total)), objMode: "none", subjMode: "none", subjPending: false };
+  const objMode = input.objMode === "score" ? "score" : "items";
+  const subjMode = input.subjMode === "pending" ? "pending" : input.subjMode === "score" ? "score" : "items";
+  const objWrong = objMode === "items" ? (input.objWrong || []) : [];
+  const subjEarned = {};
+  let obj = 0, subj = 0;
+  (exam.items || []).forEach((it) => {
+    if (it.kind === "obj") {
+      if (objMode === "items" && !objWrong.includes(it.key)) obj += num(it.pts);
+    } else if (subjMode === "items") {
+      const v = input.subjEarned && input.subjEarned[it.key] != null && input.subjEarned[it.key] !== ""
+        ? Math.max(0, Math.min(num(it.pts), num(input.subjEarned[it.key])))
+        : num(it.pts);
+      subjEarned[it.key] = v;
+      subj += v;
+    }
+  });
+  if (objMode === "score") obj = num(input.obj);
+  if (subjMode === "score") subj = num(input.subj);
+  if (subjMode === "pending") subj = 0;
+  const saveMode = objMode === "items" || subjMode === "items" ? "items" : "split";
+  return {
+    mode: saveMode, objMode, subjMode,
+    objWrong, subjEarned,
+    obj: r1(obj), subj: r1(subj), total: r1(obj + subj),
+    subjPending: subjMode === "pending"
+  };
 }
 
-function buildScoreCore(exam, mode, input) {
-  if (mode === "items") {
-    const objWrong = input.objWrong || [];
-    const subjEarned = {};
-    let obj = 0, subj = 0;
-    (exam.items || []).forEach((it) => {
-      if (it.kind === "obj") {
-        if (!objWrong.includes(it.key)) obj += num(it.pts);
-      } else {
-        const v = input.subjEarned && input.subjEarned[it.key] != null && input.subjEarned[it.key] !== ""
-          ? Math.max(0, Math.min(num(it.pts), num(input.subjEarned[it.key])))
-          : num(it.pts);
-        subjEarned[it.key] = v;
-        subj += v;
-      }
-    });
-    return { mode, objWrong, subjEarned, obj: r1(obj), subj: r1(subj), total: r1(obj + subj) };
-  }
-  if (mode === "split") {
-    const obj = r1(num(input.obj)), subj = r1(num(input.subj));
-    return { mode, obj, subj, total: r1(obj + subj) };
-  }
-  return { mode: "total", total: r1(num(input.total)) };
-}
+/* 구버전 레코드 호환: objMode/subjMode 없으면 mode로 유추 */
+export const objModeOf = (s) => s.objMode || (s.mode === "items" ? "items" : s.mode === "split" ? "score" : "none");
+export const subjModeOf = (s) => s.subjPending ? "pending" : (s.subjMode || (s.mode === "items" ? "items" : s.mode === "split" ? "score" : "none"));
 
 const avg = (arr) => (arr.length ? r1(arr.reduce((s, x) => s + x, 0) / arr.length) : null);
 
@@ -92,8 +93,8 @@ export function examStats(exam, scores) {
   const totals = done.filter((s) => s.total != null).map((s) => num(s.total));
   const objs = scores.filter((s) => s.mode !== "total" && s.obj != null).map((s) => num(s.obj));
   const subjs = done.filter((s) => s.mode !== "total" && s.subj != null).map((s) => num(s.subj));
-  const detailed = scores.filter((s) => s.mode === "items");
-  const detailedDone = detailed.filter((s) => !s.subjPending);
+  const detailed = scores.filter((s) => objModeOf(s) === "items");
+  const detailedDone = scores.filter((s) => subjModeOf(s) === "items");
   const nItems = detailed.length;
   const nItemsSubj = detailedDone.length;
   const rows = (exam.items || []).map((it) => {
@@ -118,7 +119,7 @@ export function examStats(exam, scores) {
     };
   });
   const errorRate = {};
-  if (nItems) rows.forEach((r) => { errorRate[r.key] = r.rate; });
+  rows.forEach((r) => { if (r.rate != null) errorRate[r.key] = r.rate; });
   return {
     n: totals.length,
     pending: pendingCount,
