@@ -260,3 +260,33 @@
 .sc-fb .memo { flex: 1; min-width: 0; font: inherit; font-size: 12.5px; padding: 3px 6px; border: 1px solid transparent; border-bottom-color: var(--line); background: transparent; border-radius: 4px; }
 .sc-fb .memo:hover, .sc-fb .memo:focus { border-color: var(--line-mid); background: #fff; outline: none; }
 .sc-fb .d { font-size: 10.5px; color: var(--green); white-space: nowrap; }
+
+/* v2.9.1 점수표 간결화: 점수만, 좁은 칸 */
+.sc-tbl td { padding: 3px 8px; }
+.sc-tbl th.num, .sc-tbl td.num { width: 78px; }
+.sc-tbl td.tot { font-size: 14.5px; }
+.sc-tbl td.fb { width: auto; }
+.sc-tbl td:first-child { width: 110px; }
+.sc-card { max-width: 980px; }
+.sc-ox-title { margin: 14px 0 4px; }
+.sc-ox-wrap { overflow-x: auto; }
+.sc-ox th, .sc-ox td { text-align: center; padding: 3px 4px; min-width: 26px; font-size: 12.5px; }
+.sc-ox th:first-child, .sc-ox td:first-child { text-align: left; width: 90px; padding-left: 8px; position: sticky; left: 0; background: #fff; }
+.sc-ox th:first-child { background: #f4f5f7; }
+.sc-ox td.x { color: var(--red); background: var(--red-soft); font-weight: 700; }
+.sc-ox .sj { background: #f8fafd; }
+.sc-ox td.m { color: var(--blue); background: var(--blue-soft); font-weight: 700; }
+.sc-ox-title { margin: 4px 0 4px; }
+.sc-ox-wrap { margin-bottom: 12px; }
+
+/* v2.9.2 이름 옆 돋보기 · 점수 툴팁 · 피드백 맨 오른쪽 */
+.sc-tbl td.nm { width: 120px; }
+.sc-nm { font-weight: 700; }
+.sc-zoom { font: inherit; font-size: 12px; margin-left: 6px; padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; background: #fff; cursor: pointer; opacity: .55; }
+.sc-zoom:hover { opacity: 1; border-color: var(--ink); }
+.sc-tbl tbody tr:hover td { background: #f7f8fa; }
+.sc-tbl tr.sel td { background: var(--blue-soft); }
+.sc-tbl td.acts { width: 96px; }
+.sc-tip { position: relative; display: inline-block; cursor: help; padding: 2px 0 2px 14px; }
+.sc-tip .tipbox { display: none; position: absolute; right: -6px; bottom: calc(100% + 4px); z-index: 15; background: var(--ink); color: #fff; font-size: 12px; font-weight: 500; line-height: 1.5; padding: 5px 10px; border-radius: 6px; white-space: pre; text-align: left; box-shadow: 0 4px 14px rgba(0,0,0,.25); pointer-events: none; }
+.sc-tip:hover .tipbox { display: block; }

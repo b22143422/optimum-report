@@ -257,7 +257,7 @@ export default function ScoreTab({ onReportUpdated }) {
                 {view === "input" && (
                   <section className="sc-card">
                     <div className="sc-toolbar">
-                      <span className="sc-dim">행을 누르면 오른쪽에 입력 패널 · <b>이름</b>을 누르면 그 학생의 지표</span>
+                      <span className="sc-dim">점수에 커서를 올리면 틀린 문항 · 🔍 학생 지표 · 수정은 버튼으로만</span>
                       <span className="spacer" />
                       <label className="sc-check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> 다른 학교·학년도 보기</label>
                     </div>
@@ -265,20 +265,21 @@ export default function ScoreTab({ onReportUpdated }) {
                     {roster.length > 0 && (
                       <table className="sc-tbl">
                         <thead>
-                          <tr><th>학생</th><th className="ck">완료</th><th style={{ width: "34%" }}>객관식 <span className="sc-dim">점수 · 틀린 문항</span></th><th style={{ width: "30%" }}>서술형 <span className="sc-dim">점수 · 감점</span></th><th className="num">총점</th><th>학부모 피드백 <span className="sc-dim">체크 · 메모</span></th><th></th></tr>
+                          <tr><th>학생</th><th className="ck">완료</th><th className="num">객관식 <span className="sc-dim">/{max.obj}</span></th><th className="num">서술형 <span className="sc-dim">/{max.subj}</span></th><th className="num">총점</th><th></th><th>학부모 피드백 <span className="sc-dim">체크 · 메모</span></th></tr>
                         </thead>
                         <tbody>
                           {roster.map((s) => {
                             const sc = byStudent[s.id];
+                            const t = sc ? tipsOf(sc, exam) : null;
                             return (
-                              <tr key={s.id} className={"row" + (editId === s.id ? " sel" : "")} onClick={() => setEditId(s.id)}>
-                                <td><button className="sc-name" onClick={(e) => { e.stopPropagation(); setPopId(s.id); }}>{s.name}</button>{showAll && <span className="sc-dim"> {s.school}{s.grade}</span>}</td>
+                              <tr key={s.id} className={editId === s.id ? "sel" : ""}>
+                                <td className="nm"><span className="sc-nm">{s.name}</span><button className="sc-zoom" title="학생 지표 보기" onClick={() => setPopId(s.id)}>🔍</button>{showAll && <span className="sc-dim"> {s.school}{s.grade}</span>}</td>
                                 <td className="ck">{sc ? (sc.subjPending ? <span className="pend">보류</span> : <span className="yes">✔</span>) : ""}</td>
-                                <td className="wrap"><ObjCell sc={sc} exam={exam} max={max} /></td>
-                                <td className="wrap"><SubjCell sc={sc} exam={exam} max={max} /></td>
-                                <td className="num">{sc ? <><b>{fmt(sc.total)}</b>{sc.subjPending && <div className="sc-dim sc-tiny">객관식만</div>}</> : ""}</td>
-                                <td className="fb" onClick={(e) => e.stopPropagation()}><FeedbackCell key={exam.id + s.id} value={(s.feedback || {})[exam.id]} onSave={(v) => saveFeedback(s, v)} /></td>
-                                <td className="acts"><button className={"btn sm" + (sc && !sc.subjPending ? "" : " primary")} onClick={(e) => { e.stopPropagation(); setEditId(s.id); }}>{sc ? (sc.subjPending ? "서술형 입력" : "수정") : "입력"}</button></td>
+                                <td className="num">{sc && <Tip tip={t.obj}>{sc.mode === "total" ? <span className="sc-dim">–</span> : fmt(sc.obj)}</Tip>}</td>
+                                <td className="num">{sc && <Tip tip={t.subj}>{sc.mode === "total" ? <span className="sc-dim">–</span> : sc.subjPending ? <span className="sc-dim">보류</span> : fmt(sc.subj)}</Tip>}</td>
+                                <td className="num tot">{sc && <Tip tip={t.obj === t.subj ? t.obj : "객관식 — " + t.obj + "\n서술형 — " + t.subj}><b>{fmt(sc.total)}</b></Tip>}</td>
+                                <td className="acts"><button className={"btn sm" + (sc && !sc.subjPending ? "" : " primary")} onClick={() => setEditId(s.id)}>{sc ? (sc.subjPending ? "서술형 입력" : "수정") : "입력"}</button></td>
+                                <td className="fb"><FeedbackCell key={exam.id + s.id} value={(s.feedback || {})[exam.id]} onSave={(v) => saveFeedback(s, v)} /></td>
                               </tr>
                             );
                           })}
@@ -301,6 +302,7 @@ export default function ScoreTab({ onReportUpdated }) {
                     {!(exam.items && exam.items.length) && <p className="sc-blank">리포트와 연결되지 않은 시험이라 문항별 오답률은 없습니다.</p>}
                     {exam.items && exam.items.length > 0 && (
                       <>
+                        <OxMatrix exam={exam} roster={roster} byStudent={byStudent} onPick={(id) => setEditId(id)} />
                         <div className="sc-toolbar">
                           <span className="sc-dim">객관식: 문항별 체크 {st.nItems}명 기준 · 서술형: 문항별 입력 {st.nItemsSubj}명 기준</span>
                           <span className="spacer" />
@@ -366,31 +368,57 @@ export default function ScoreTab({ onReportUpdated }) {
 }
 
 /* ───────── 표 셀 ───────── */
-function ObjCell({ sc, exam, max }) {
-  if (!sc || sc.mode === "total") return sc ? <span className="sc-dim">총점만</span> : null;
-  const items = objModeOf(sc) === "items";
-  const wrong = sc.objWrong || [];
+/* 학생별 정오표 — 문항별로 입력한 학생만. 객관식 틀림 ✕, 서술형은 감점 점수 */
+function OxMatrix({ exam, roster, byStudent, onPick }) {
+  const items = exam.items || [];
+  const rows = roster.map((s) => ({ s, sc: byStudent[s.id] })).filter((r) => r.sc && r.sc.mode !== "total" && (objModeOf(r.sc) === "items" || subjModeOf(r.sc) === "items"));
+  if (!rows.length) return null;
   return (
     <>
-      <span className="score"><span className="v">{fmt(sc.obj)}</span><span className="d">/ {max.obj}</span></span>
-      {items && <span className="wrongs">{wrong.length ? wrong.map((k) => <b key={k}>{k}</b>) : <span className="none">전부 정답</span>}</span>}
+      <p className="sc-label sc-ox-title">학생별 정오표 <span className="sc-dim">✕ 틀림 · 서술형은 감점 · 이름을 누르면 수정</span></p>
+      <div className="sc-ox-wrap">
+        <table className="sc-tbl sc-ox">
+          <thead><tr><th>학생</th>{items.map((it) => <th key={it.key} className={it.kind === "subj" ? "sj" : ""}>{it.key}</th>)}</tr></thead>
+          <tbody>
+            {rows.map(({ s, sc }) => {
+              const oi = objModeOf(sc) === "items", si = subjModeOf(sc) === "items";
+              return (
+                <tr key={s.id}>
+                  <td><button className="sc-name" onClick={() => onPick(s.id)}>{s.name}</button></td>
+                  {items.map((it) => {
+                    if (it.kind === "obj") return <td key={it.key} className={oi && (sc.objWrong || []).includes(it.key) ? "x" : ""}>{oi ? ((sc.objWrong || []).includes(it.key) ? "✕" : "") : "·"}</td>;
+                    if (!si) return <td key={it.key} className="sj">·</td>;
+                    const e = sc.subjEarned && sc.subjEarned[it.key] != null ? num(sc.subjEarned[it.key]) : num(it.pts);
+                    const d = r1(num(it.pts) - e);
+                    return <td key={it.key} className={"sj" + (d > 0 ? " m" : "")}>{d > 0 ? "-" + d : ""}</td>;
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }
-function SubjCell({ sc, exam, max }) {
-  if (!sc || sc.mode === "total") return null;
-  if (sc.subjPending) return <span className="sc-dim">채점 전 · 보류</span>;
-  const items = subjModeOf(sc) === "items";
-  const lost = items ? (exam.items || []).filter((it) => it.kind === "subj").map((it) => {
-    const e = sc.subjEarned && sc.subjEarned[it.key] != null ? num(sc.subjEarned[it.key]) : num(it.pts);
-    return { key: it.key, d: r1(num(it.pts) - e) };
-  }).filter((x) => x.d > 0) : [];
-  return (
-    <>
-      <span className="score"><span className="v">{fmt(sc.subj)}</span><span className="d">/ {max.subj}</span></span>
-      {items && <span className="wrongs">{lost.length ? lost.map((x) => <b key={x.key} className="s">{x.key} -{x.d}</b>) : <span className="none">전부 만점</span>}</span>}
-    </>
-  );
+
+/* 점수 칸에 커서를 올렸을 때 뜨는 설명 */
+function tipsOf(sc, exam) {
+  if (sc.mode === "total") { const t = "총점만 입력 (오답 정보 없음)"; return { obj: t, subj: t }; }
+  let obj = "점수만 입력 (오답 정보 없음)", subj = "점수만 입력 (오답 정보 없음)";
+  if (objModeOf(sc) === "items") { const w = sc.objWrong || []; obj = w.length ? "틀린 문항: " + w.join(", ") : "전부 정답"; }
+  if (sc.subjPending) subj = "채점 전 (보류)";
+  else if (subjModeOf(sc) === "items") {
+    const lost = (exam.items || []).filter((it) => it.kind === "subj").map((it) => {
+      const e = sc.subjEarned && sc.subjEarned[it.key] != null ? num(sc.subjEarned[it.key]) : num(it.pts);
+      return { key: it.key, d: r1(num(it.pts) - e) };
+    }).filter((x) => x.d > 0);
+    subj = lost.length ? "감점: " + lost.map((x) => `${x.key} -${x.d}`).join(", ") : "전부 만점";
+  }
+  return { obj, subj };
+}
+function Tip({ tip, children }) {
+  return <span className="sc-tip">{children}<span className="tipbox">{tip}</span></span>;
 }
 
 function FeedbackCell({ value, onSave }) {
