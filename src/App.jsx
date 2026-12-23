@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Cover from "./Cover.jsx";
 import Explain from "./Explain.jsx";
 import { parseDataText } from "./parseData.js";
@@ -7,18 +7,74 @@ import Login from "./Login.jsx";
 import { SAMPLE_TEXT } from "./sample.js";
 import ScoreTab from "./ScoreTab.jsx";
 import { listExams, listScoresByExam, applyStatsToReport, ensureExamForReport } from "./scoreDb.js";
-import { examStats } from "./calc.js";
+import { examStats, metaFromTitle, itemsFromReport } from "./calc.js";
 
 const TABS = [
   { id: "report", label: "리포트" },
-  { id: "list", label: "목록" },
   { id: "score", label: "점수기록" }
 ];
 
 function fmtDate(d) {
   if (!d) return "";
   const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}.${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${String(d.getFullYear()).slice(2)}.${p(d.getMonth() + 1)}.${p(d.getDate())}`;
+}
+
+/* 저장된 리포트 — 오른쪽에서 나오는 목록 (년도·학교·학기 필터) */
+function ReportDrawer({ open, list, docId, onClose, onOpen, onRemove, onReload }) {
+  const [fy, setFy] = useState("");
+  const [fs, setFs] = useState("");
+  const [ft, setFt] = useState("");
+  const [q, setQ] = useState("");
+  const rows = useMemo(() => (list || []).map((it) => {
+    const m = metaFromTitle(it.title);
+    let n = 0;
+    try { n = itemsFromReport(JSON.parse(it.json)).length; } catch (e) { n = 0; }
+    return { it, m, n, term: m.semester && m.round ? `${m.semester}학기 ${m.round}차` : "" };
+  }), [list]);
+  const uniq = (f) => [...new Set(rows.map(f).filter(Boolean))];
+  const years = uniq((r) => r.m.year).sort().reverse();
+  const schools = uniq((r) => r.m.school).sort((a, b) => a.localeCompare(b, "ko"));
+  const terms = uniq((r) => r.term).sort();
+  const shown = rows.filter((r) => (!fy || r.m.year === fy) && (!fs || r.m.school === fs) && (!ft || r.term === ft) && (!q.trim() || r.it.title.includes(q.trim())));
+  const groups = [...new Set(shown.map((r) => r.m.school || "기타"))].sort((a, b) => (a === "기타") - (b === "기타") || a.localeCompare(b, "ko"));
+  const Row = ({ label, items, value, set }) => (
+    <div className="rf"><span>{label}</span>
+      <button className={"sc-chip" + (value === "" ? " on" : "")} onClick={() => set("")}>전체</button>
+      {items.map((x) => <button key={x} className={"sc-chip" + (value === x ? " on" : "")} onClick={() => set(x)}>{x}</button>)}
+    </div>
+  );
+  return (
+    <>
+      {open && <div className="scrim no-print" onClick={onClose} />}
+      <aside className={"drawer rdrawer no-print" + (open ? " open" : "")}>
+        <div className="d-head"><h3>저장된 리포트</h3><span className="sub">{list ? `${shown.length}건 · 최근 수정순` : ""}</span><span className="spacer" />
+          <button className="btn sm" onClick={onReload}>새로고침</button><button className="btn sm ghost" onClick={onClose}>✕</button></div>
+        <div className="rfilters">
+          <Row label="년도" items={years} value={fy} set={setFy} />
+          <Row label="학교" items={schools} value={fs} set={setFs} />
+          <Row label="학기" items={terms} value={ft} set={setFt} />
+          <input className="rsearch" placeholder="과목·제목 검색" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <div className="rlist">
+          {list === null && <p className="empty">불러오는 중…</p>}
+          {list && shown.length === 0 && <p className="empty">{list.length ? "조건에 맞는 리포트가 없습니다." : "저장된 리포트가 없습니다."}</p>}
+          {groups.map((g) => (
+            <div key={g}>
+              <div className="rsch">{g}</div>
+              {shown.filter((r) => (r.m.school || "기타") === g).map(({ it, n }) => (
+                <div key={it.id} className={"ritem" + (it.id === docId ? " cur" : "")}>
+                  <div className="t">{it.title}<small>수정 {fmtDate(it.updatedAt)}{n ? ` · ${n}문항` : ""}{it.id === docId ? " · 지금 열려 있음" : ""}</small></div>
+                  {it.id === docId ? <button className="btn sm" disabled>열림</button> : <button className="btn sm primary" onClick={() => onOpen(it)}>불러오기</button>}
+                  <button className="btn sm ghost" onClick={() => onRemove(it)}>삭제</button>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </aside>
+    </>
+  );
 }
 
 export default function App() {
@@ -37,6 +93,7 @@ export default function App() {
   const [showInput, setShowInput] = useState(true);
   const [busy, setBusy] = useState("");
   const [list, setList] = useState(null);
+  const [drawer, setDrawer] = useState(false);
 
   const apply = (t) => {
     try {
@@ -74,12 +131,12 @@ export default function App() {
     try { setList(await listReports()); }
     catch (e) { setList([]); alert("목록 불러오기 실패: " + e.message); }
   };
-  useEffect(() => { if (tab === "list") loadList(); }, [tab]);
+  useEffect(() => { if (drawer) loadList(); }, [drawer]);
 
   const openItem = (it) => {
     try {
       const d = JSON.parse(it.json);
-      setData(d); setDocId(it.id); setText(it.json); setError(""); setShowInput(false); setTab("report");
+      setData(d); setDocId(it.id); setText(it.json); setError(""); setShowInput(false); setTab("report"); setDrawer(false);
     } catch (e) { alert("불러오기 실패: " + e.message); }
   };
   /* 점수기록 → 오답률·원내 성적 다시 계산해 이 리포트에 반영 */
@@ -88,7 +145,7 @@ export default function App() {
     setBusy("오답률 계산 중…");
     try {
       const exam = (await listExams()).find((e) => e.reportId === docId);
-      if (!exam) { setBusy(""); alert("점수기록 탭에 이 리포트로 등록된 회차가 없습니다.\n점수기록 > 학생·회차 관리에서 먼저 등록하세요."); return; }
+      if (!exam) { setBusy(""); alert("점수기록에 이 리포트와 연결된 시험이 없습니다.\n리포트를 한 번 저장하면 자동으로 등록됩니다."); return; }
       const st = examStats(exam, await listScoresByExam(exam.id));
       if (!st.n) { setBusy(""); alert("이 회차에 입력된 점수가 없습니다."); return; }
       const stats = { n: st.n, nItems: st.nItems, avg: st.avg, objAvg: st.objAvg, subjAvg: st.subjAvg, updatedAt: new Date().toISOString().slice(0, 10) };
@@ -132,8 +189,9 @@ export default function App() {
             <div className="panel-row">
               <button className="btn" onClick={() => setShowInput((v) => !v)}>{showInput ? "입력창 접기" : "입력창 열기"}</button>
               <button className="btn" onClick={() => { setText(SAMPLE_TEXT); apply(SAMPLE_TEXT); setDocId(null); }}>샘플 불러오기</button>
+              <button className="btn" onClick={() => setDrawer(true)}>☰ 저장된 리포트</button>
               <span className="spacer" />
-              {data && <button className="btn" onClick={onSave}>{docId ? "수정 저장" : "목록에 저장"}</button>}
+              {data && <button className="btn" onClick={onSave}>{docId ? "수정 저장" : "저장"}</button>}
               {data && docId && <button className="btn" onClick={refreshStats}>오답률 갱신</button>}
               {data && <button className="btn primary" onClick={() => window.print()}>인쇄 / PDF</button>}
               {busy && <span className="busy">{busy}</span>}
@@ -164,38 +222,11 @@ export default function App() {
               <Explain data={data} startPage={coverPages + 1} onWarnings={setWarnings} />
             </div>
           )}
-          {!data && <p className="empty no-print">리포트 데이터를 붙여넣거나 목록에서 불러오세요.</p>}
+          {!data && <p className="empty no-print">리포트 데이터를 붙여넣거나 「☰ 저장된 리포트」에서 불러오세요.</p>}
         </>
       )}
 
-      {tab === "list" && (
-        <div className="panel">
-          <div className="panel-row">
-            <h2 className="ptitle">저장된 리포트</h2>
-            <span className="spacer" />
-            <button className="btn" onClick={loadList}>새로고침</button>
-          </div>
-          {list === null && <p className="empty">불러오는 중…</p>}
-          {list && list.length === 0 && <p className="empty">저장된 리포트가 없습니다.</p>}
-          {list && list.length > 0 && (
-            <table className="ltable">
-              <thead><tr><th>제목</th><th>수정일</th><th></th></tr></thead>
-              <tbody>
-                {list.map((it) => (
-                  <tr key={it.id}>
-                    <td>{it.title}</td>
-                    <td>{fmtDate(it.updatedAt)}</td>
-                    <td className="acts">
-                      <button className="btn sm primary" onClick={() => openItem(it)}>불러오기</button>
-                      <button className="btn sm" onClick={() => removeItem(it)}>삭제</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+      {tab === "report" && <ReportDrawer open={drawer} list={list} docId={docId} onClose={() => setDrawer(false)} onOpen={openItem} onRemove={removeItem} onReload={loadList} />}
 
       {tab === "score" && <ScoreTab onReportUpdated={onReportUpdated} />}
     </div>

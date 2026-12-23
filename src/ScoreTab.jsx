@@ -1,53 +1,52 @@
-/* 점수기록 탭 — 점수 입력 / 오답률 / 학생 지표 / 학생 등록 / 시험 등록
-   선택은 전부 "학교 칩 → 목록 칩" 방식 */
+/* 점수기록 탭 — 왼쪽: 학교·학년 목록 / 오른쪽: 시험 시트 탭 + 점수 입력표·오답률
+   학생 이름 클릭 → 지표 팝업(퇴원 처리) · 행 클릭 → 오른쪽 입력 패널 */
 import React, { useEffect, useMemo, useState } from "react";
 import "./score.css";
 import {
   listStudents, saveStudent, addStudentsBulk, deleteStudent,
-  listExams, saveExam, deleteExam,
-  listScoresByExam, listScoresByStudent, saveScore, deleteScore,
+  listExams, saveExam, deleteExam, listAllScores, saveScore, deleteScore,
   applyStatsToReport
 } from "./scoreDb.js";
-import { listReports } from "./firebase.js";
-import { buildScore, examStats, examMax, examLabel, itemsFromReport, metaFromTitle, rankOf, num, r1, objModeOf, subjModeOf } from "./calc.js";
+import { buildScore, examStats, examMax, examLabel, rankOf, num, r1, objModeOf, subjModeOf } from "./calc.js";
 
-const SUBS = [
-  { id: "input", label: "점수 기록" },
-  { id: "rate", label: "오답률 확인" },
-  { id: "student", label: "학생별 지표" },
-  { id: "manage", label: "등록 (학생 / 시험)" }
-];
-const modeText = (sc) => {
-  if (!sc) return "";
-  if (sc.mode === "total") return "총점만";
-  const o = objModeOf(sc) === "items" ? "문항별" : "점수";
-  const sm = subjModeOf(sc);
-  const su = sm === "pending" ? "보류" : sm === "items" ? "문항별" : "점수";
-  return `객 ${o} · 서 ${su}`;
-};
 const fmt = (x) => (x == null || x === "" ? "–" : String(x));
 const today = () => new Date().toISOString().slice(0, 10).replace(/-/g, ".");
 const ko = (a, b) => String(a || "").localeCompare(String(b || ""), "ko");
+const gradeLabel = (g) => (g ? g + "학년" : "학년 미정");
+const LAST_SCHOOLS = ["구산고"]; // 목록 맨 아래로 보낼 학교
+const sheetLabel = (e) => `${e.year || ""} ${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}`.replace(/\s+/g, " ").trim();
 
 export default function ScoreTab({ onReportUpdated }) {
-  const [sub, setSub] = useState("input");
   const [students, setStudents] = useState(null);
   const [exams, setExams] = useState(null);
+  const [scores, setScores] = useState(null);
   const [err, setErr] = useState("");
-  const [print, setPrint] = useState(null); // {kind:"exam"|"student", ...}
+  const [sel, setSel] = useState(null);          // {school, grade} — 처음엔 선택 없음
+  const [examId, setExamId] = useState("");
+  const [view, setView] = useState("input");     // input | rate
+  const [editId, setEditId] = useState(null);    // 입력 패널에 열린 학생
+  const [popId, setPopId] = useState(null);      // 지표 팝업 학생
+  const [modal, setModal] = useState(null);      // {kind:"student"|"studentEdit"|"exam"|"retired", ...}
+  const [print, setPrint] = useState(null);
+  const [showAll, setShowAll] = useState(false);
+  const [rateSort, setRateSort] = useState("no");
+  const [msg, setMsg] = useState("");
+  const [q, setQ] = useState("");
 
   const reload = async () => {
     try {
-      const [s, e] = await Promise.all([listStudents(), listExams()]);
-      setStudents(s); setExams(e); setErr("");
+      const [s, e, sc] = await Promise.all([listStudents(), listExams(), listAllScores()]);
+      setStudents(s); setExams(e); setScores(sc); setErr("");
     } catch (e) {
       setErr("불러오기 실패: " + e.message + " (로그인·Firestore 규칙을 확인하세요)");
-      setStudents([]); setExams([]);
+      setStudents([]); setExams([]); setScores([]);
     }
   };
+  const reloadScores = async () => { try { setScores(await listAllScores()); } catch (e) { alert("점수 불러오기 실패: " + e.message); } };
   useEffect(() => { reload(); }, []);
+  const flash = (m) => { setMsg(m); setTimeout(() => setMsg(""), 2500); };
 
-  /* 인쇄 모드: 인쇄용 화면만 보여주고 바로 인쇄창 */
+  /* 인쇄 모드 */
   useEffect(() => {
     if (!print) return;
     const t = setTimeout(() => window.print(), 400);
@@ -56,6 +55,60 @@ export default function ScoreTab({ onReportUpdated }) {
     return () => { clearTimeout(t); window.removeEventListener("afterprint", back); };
   }, [print]);
 
+  const loaded = students && exams && scores;
+  const active = useMemo(() => (students || []).filter((s) => !s.retired), [students]);
+  const retired = useMemo(() => (students || []).filter((s) => s.retired), [students]);
+  /* 시험별 점수 (재원생 것만 — 퇴원생은 평균·석차·오답률에서 제외) */
+  const byExam = useMemo(() => {
+    const ids = new Set(active.map((s) => s.id));
+    const m = {};
+    (scores || []).forEach((sc) => { if (ids.has(sc.studentId)) (m[sc.examId] = m[sc.examId] || []).push(sc); });
+    return m;
+  }, [scores, active]);
+
+  const rosterOf = (school, grade) => active.filter((s) => s.school === school && String(s.grade || "") === String(grade || ""));
+  const doneOf = (ex) => {
+    const ids = new Set(rosterOf(ex.school, ex.grade).map((s) => s.id));
+    return (byExam[ex.id] || []).filter((sc) => ids.has(sc.studentId) && !sc.subjPending).length;
+  };
+
+  /* 왼쪽 목록: 학교(재원생 많은 순, 지정 학교는 맨 아래) › 학년 */
+  const tree = useMemo(() => {
+    if (!loaded) return [];
+    const names = [...new Set([...active.map((s) => s.school), ...exams.map((e) => e.school)].filter(Boolean))];
+    const cnt = (sc) => active.filter((s) => s.school === sc).length;
+    names.sort((a, b) => (LAST_SCHOOLS.includes(a) - LAST_SCHOOLS.includes(b)) || cnt(b) - cnt(a) || ko(a, b));
+    return names.map((school) => {
+      const grades = [...new Set([
+        ...active.filter((s) => s.school === school).map((s) => String(s.grade || "")),
+        ...exams.filter((e) => e.school === school).map((e) => String(e.grade || ""))
+      ])].sort();
+      return {
+        school, count: cnt(school),
+        grades: grades.map((g) => {
+          const roster = rosterOf(school, g);
+          const ex = exams.filter((e) => e.school === school && String(e.grade || "") === g);
+          const todo = roster.length ? ex.filter((e) => doneOf(e) < roster.length).length : 0;
+          return { g, n: roster.length, exams: ex.length, todo };
+        })
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, active, exams, byExam]);
+
+  const ql = q.trim();
+  const shownTree = ql ? tree.filter((t) => t.school.includes(ql) || active.some((s) => s.school === t.school && s.name.includes(ql))) : tree;
+  const foundStudents = ql ? active.filter((s) => s.name.includes(ql)).slice(0, 8) : [];
+
+  const gradeExams = sel ? (exams || []).filter((e) => e.school === sel.school && String(e.grade || "") === sel.grade) : [];
+  const exam = gradeExams.find((e) => e.id === examId) || null;
+  const pickGrade = (school, g) => {
+    setSel({ school, grade: g }); setEditId(null); setView("input");
+    const first = (exams || []).find((e) => e.school === school && String(e.grade || "") === g);
+    setExamId(first ? first.id : "");
+  };
+
+  /* 인쇄 화면 */
   if (print) {
     return (
       <div className="sc">
@@ -74,180 +127,434 @@ export default function ScoreTab({ onReportUpdated }) {
       </div>
     );
   }
+  if (!loaded) return <div className="sc"><p className="empty">불러오는 중…</p></div>;
+
+  /* ── 선택한 시험 ── */
+  const exScores = exam ? (byExam[exam.id] || []) : [];
+  const byStudent = Object.fromEntries(exScores.map((s) => [s.studentId, s]));
+  const roster = exam ? (showAll ? active : rosterOf(exam.school, exam.grade)) : [];
+  const max = exam ? examMax(exam) : null;
+  const done = exam ? roster.filter((s) => byStudent[s.id] && !byStudent[s.id].subjPending).length : 0;
+  const pend = exam ? roster.filter((s) => byStudent[s.id] && byStudent[s.id].subjPending).length : 0;
+  const st = exam ? examStats(exam, exScores) : null;
+  const editStudent = active.find((s) => s.id === editId);
+  const popStudent = (students || []).find((s) => s.id === popId);
+
+  const applyToReport = async () => {
+    if (!exam.reportId) return;
+    if (!st.nItems) { alert("문항별 체크로 입력한 학생이 없어 오답률을 계산할 수 없습니다."); return; }
+    try {
+      const stats = { n: st.n, nItems: st.nItems, avg: st.avg, objAvg: st.objAvg, subjAvg: st.subjAvg, updatedAt: new Date().toISOString().slice(0, 10) };
+      const data = await applyStatsToReport(exam.reportId, st.errorRate, stats);
+      flash("리포트 1면에 반영했어요.");
+      if (onReportUpdated) onReportUpdated(exam.reportId, data);
+    } catch (e) { alert("반영 실패: " + e.message); }
+  };
+  const printExam = () => setPrint({ kind: "exam", exam, st, scores: exScores.map((x) => ({ ...x, _name: (active.find((u) => u.id === x.studentId) || {}).name || "" })) });
+
+  /* 학부모 피드백 여부·메모 — 학생 문서에 시험별로 저장 (점수 입력 전에도 체크 가능) */
+  const saveFeedback = async (s, v) => {
+    setStudents((arr) => arr.map((x) => (x.id === s.id ? { ...x, feedback: { ...(x.feedback || {}), [exam.id]: v } } : x)));
+    try { await saveStudent(s.id, { feedback: { [exam.id]: v } }); }
+    catch (e) { alert("피드백 저장 실패: " + e.message); }
+  };
+  const retire = async (s) => {
+    if (!window.confirm(`${s.name} 학생을 퇴원 처리할까요?\n점수 기록은 보존되고, 명단·원내 평균·석차에서만 빠집니다.`)) return;
+    await saveStudent(s.id, { retired: true, retiredAt: today() });
+    setPopId(null); setEditId(null);
+    await reload(); flash(`${s.name} 퇴원 처리 — 왼쪽 아래 「퇴원 학생」에서 복원 가능`);
+  };
+  const restore = async (s) => { await saveStudent(s.id, { retired: false, retiredAt: "" }); await reload(); flash(`${s.name} 복원됨`); };
+  const purge = async (s) => {
+    if (!window.confirm(`${s.name} 학생과 이 학생의 점수 기록을 완전히 삭제할까요? 되돌릴 수 없습니다.`)) return;
+    await deleteStudent(s.id); await reload();
+  };
+
+  const rateRows = st ? [...st.rows] : [];
+  if (rateSort === "rate") rateRows.sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
 
   return (
-    <div className="sc">
-      <div className="panel">
-        <div className="panel-row">
-          <h2 className="ptitle">점수기록</h2>
-          <div className="sc-subtabs">
-            {SUBS.map((t) => (
-              <button key={t.id} className={"sc-subtab" + (sub === t.id ? " on" : "")} onClick={() => setSub(t.id)}>{t.label}</button>
-            ))}
-          </div>
-          <span className="spacer" />
-          <button className="btn sm" onClick={reload}>새로고침</button>
+    <div className="sc sc-layout">
+      {/* ── 왼쪽: 학교 · 학년 ── */}
+      <aside className="sc-side no-print">
+        <div className="sc-side-head">
+          <h2>학교 · 학년</h2>
+          <input className="sc-search" placeholder="학교·학생 검색" value={q} onChange={(e) => setQ(e.target.value)} />
+          {foundStudents.length > 0 && (
+            <div className="sc-found">
+              {foundStudents.map((s) => (
+                <button key={s.id} className="sc-chip" onClick={() => { pickGrade(s.school, String(s.grade || "")); setPopId(s.id); }}>{s.name} <span className="sc-dim">{s.school}{s.grade}</span></button>
+              ))}
+            </div>
+          )}
         </div>
+        <div className="sc-tree">
+          {shownTree.length === 0 && <p className="sc-dim sc-pad">등록된 학교가 없습니다. 아래에서 학생·시험을 등록하세요.</p>}
+          {shownTree.map((t) => (
+            <div className="sc-school" key={t.school}>
+              <div className="sc-sh">{t.school}<span className="cnt">학생 {t.count}명</span></div>
+              {t.grades.map((g) => (
+                <button key={g.g} className={"sc-gbtn" + (sel && sel.school === t.school && sel.grade === g.g ? " on" : "")} onClick={() => pickGrade(t.school, g.g)}>
+                  {gradeLabel(g.g)}
+                  {g.todo > 0 && <span className="todo">미완료 {g.todo}</span>}
+                  <span className="n">{g.n}명 · 시험 {g.exams}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+        <div className="sc-side-foot">
+          <button className="btn sm" onClick={() => setModal({ kind: "exam" })}>＋ 시험 등록</button>
+          <button className="btn sm" onClick={() => setModal({ kind: "student" })}>＋ 학생 등록</button>
+          <button className="btn sm sc-retlink" onClick={() => setModal({ kind: "retired" })}>퇴원 학생 {retired.length}명 보기</button>
+        </div>
+      </aside>
+
+      {/* ── 오른쪽 ── */}
+      <main className="sc-main">
         {err && <p className="err">⚠ {err}</p>}
-      </div>
+        {!sel && <p className="sc-blank">왼쪽에서 학교 · 학년을 선택하면 시험 목록이 여기 뜹니다.</p>}
 
-      {(students === null || exams === null) && <p className="empty">불러오는 중…</p>}
-      {students && exams && sub === "input" && <InputView students={students} exams={exams} go={setSub} />}
-      {students && exams && sub === "rate" && <RateView exams={exams} students={students} onReportUpdated={onReportUpdated} onPrint={setPrint} />}
-      {students && exams && sub === "student" && <StudentView students={students} exams={exams} onPrint={setPrint} />}
-      {students && exams && sub === "manage" && <ManageView students={students} exams={exams} reload={reload} />}
-    </div>
-  );
-}
+        {sel && (
+          <>
+            <div className="sc-sheets">
+              {gradeExams.map((e) => (
+                <button key={e.id} className={"sc-sheet" + (e.id === examId ? " on" : "")} onClick={() => { setExamId(e.id); setEditId(null); }}>
+                  <span className={"ok" + (e.reportId ? "" : " no")}>{e.reportId ? "✔" : "–"}</span>
+                  {sheetLabel(e)}
+                  <span className="sp">{doneOf(e)}/{rosterOf(e.school, e.grade).length}</span>
+                </button>
+              ))}
+              <button className="sc-sheet add" onClick={() => setModal({ kind: "exam" })}>＋ 시험</button>
+            </div>
 
-/* ───────── 공용: 칩 선택 줄 ───────── */
-function Chips({ label, items, value, onChange, allLabel }) {
-  return (
-    <div className="sc-chiprow">
-      <span className="sc-chiplabel">{label}</span>
-      <div className="sc-chips">
-        {allLabel && (
-          <button className={"sc-chip" + (!value ? " on" : "")} onClick={() => onChange("")}>{allLabel}</button>
+            {!exam && <p className="sc-blank">{sel.school} {gradeLabel(sel.grade)}에 등록된 시험이 없습니다. 리포트를 저장하면 자동으로 생기고, 리포트 없는 시험은 「＋ 시험」으로 추가합니다.</p>}
+
+            {exam && (
+              <>
+                <div className="sc-head">
+                  <div>
+                    <h1>{exam.school} {gradeLabel(String(exam.grade || ""))} · {sheetLabel(exam)}</h1>
+                    <div className="meta">
+                      {exam.reportId ? <span className="sc-pill">✔ 리포트 연결</span> : <span className="sc-pill off">리포트 없음</span>}
+                      <span>만점 {max.total} (객관식 {max.obj} · 서술형 {max.subj})</span>
+                      <span className="sc-prog">입력 <span className="bar"><i style={{ width: (roster.length ? (done / roster.length) * 100 : 0) + "%" }} /></span> <b>{done}</b>/{roster.length}명{pend > 0 && <span className="sc-dim"> (보류 {pend})</span>}</span>
+                      {exam.createdStr && <span className="sc-dim">등록 {exam.createdStr}</span>}
+                    </div>
+                  </div>
+                  <div className="acts">
+                    {exam.reportId && <button className="btn sm" onClick={applyToReport}>리포트 1면에 오답률 반영</button>}
+                    <button className="btn sm" disabled={!st.n} onClick={printExam}>통계 인쇄 / PDF</button>
+                    <button className="btn sm sc-ghost" onClick={() => setModal({ kind: "exam", exam })}>시험 수정</button>
+                  </div>
+                </div>
+
+                <div className="sc-seg sc-viewseg">
+                  <button className={"sc-seg-btn" + (view === "input" ? " on" : "")} onClick={() => setView("input")}>점수 입력</button>
+                  <button className={"sc-seg-btn" + (view === "rate" ? " on" : "")} onClick={() => setView("rate")}>오답률</button>
+                </div>
+
+                {view === "input" && (
+                  <section className="sc-card">
+                    <div className="sc-toolbar">
+                      <span className="sc-dim">행을 누르면 오른쪽에 입력 패널 · <b>이름</b>을 누르면 그 학생의 지표</span>
+                      <span className="spacer" />
+                      <label className="sc-check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> 다른 학교·학년도 보기</label>
+                    </div>
+                    {roster.length === 0 && <p className="sc-blank">{exam.school} {gradeLabel(String(exam.grade || ""))} 학생이 없습니다. <button className="btn sm" onClick={() => setModal({ kind: "student" })}>＋ 학생 등록</button></p>}
+                    {roster.length > 0 && (
+                      <table className="sc-tbl">
+                        <thead>
+                          <tr><th>학생</th><th className="ck">완료</th><th style={{ width: "34%" }}>객관식 <span className="sc-dim">점수 · 틀린 문항</span></th><th style={{ width: "30%" }}>서술형 <span className="sc-dim">점수 · 감점</span></th><th className="num">총점</th><th>학부모 피드백 <span className="sc-dim">체크 · 메모</span></th><th></th></tr>
+                        </thead>
+                        <tbody>
+                          {roster.map((s) => {
+                            const sc = byStudent[s.id];
+                            return (
+                              <tr key={s.id} className={"row" + (editId === s.id ? " sel" : "")} onClick={() => setEditId(s.id)}>
+                                <td><button className="sc-name" onClick={(e) => { e.stopPropagation(); setPopId(s.id); }}>{s.name}</button>{showAll && <span className="sc-dim"> {s.school}{s.grade}</span>}</td>
+                                <td className="ck">{sc ? (sc.subjPending ? <span className="pend">보류</span> : <span className="yes">✔</span>) : ""}</td>
+                                <td className="wrap"><ObjCell sc={sc} exam={exam} max={max} /></td>
+                                <td className="wrap"><SubjCell sc={sc} exam={exam} max={max} /></td>
+                                <td className="num">{sc ? <><b>{fmt(sc.total)}</b>{sc.subjPending && <div className="sc-dim sc-tiny">객관식만</div>}</> : ""}</td>
+                                <td className="fb" onClick={(e) => e.stopPropagation()}><FeedbackCell key={exam.id + s.id} value={(s.feedback || {})[exam.id]} onSave={(v) => saveFeedback(s, v)} /></td>
+                                <td className="acts"><button className={"btn sm" + (sc && !sc.subjPending ? "" : " primary")} onClick={(e) => { e.stopPropagation(); setEditId(s.id); }}>{sc ? (sc.subjPending ? "서술형 입력" : "수정") : "입력"}</button></td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </section>
+                )}
+
+                {view === "rate" && (
+                  <section className="sc-card">
+                    <div className="sc-stats">
+                      <Stat k="점수 입력" v={`${st.n}명${st.pending ? ` (+보류 ${st.pending})` : ""}`} />
+                      <Stat k="평균" v={fmt(st.avg)} />
+                      <Stat k="객관식 평균" v={fmt(st.objAvg)} />
+                      <Stat k="서술형 평균" v={fmt(st.subjAvg)} />
+                      <Stat k="최고" v={fmt(st.max)} />
+                      <Stat k="최저" v={fmt(st.min)} />
+                    </div>
+                    {!(exam.items && exam.items.length) && <p className="sc-blank">리포트와 연결되지 않은 시험이라 문항별 오답률은 없습니다.</p>}
+                    {exam.items && exam.items.length > 0 && (
+                      <>
+                        <div className="sc-toolbar">
+                          <span className="sc-dim">객관식: 문항별 체크 {st.nItems}명 기준 · 서술형: 문항별 입력 {st.nItemsSubj}명 기준</span>
+                          <span className="spacer" />
+                          <div className="sc-seg">
+                            <button className={"sc-seg-btn" + (rateSort === "no" ? " on" : "")} onClick={() => setRateSort("no")}>번호순</button>
+                            <button className={"sc-seg-btn" + (rateSort === "rate" ? " on" : "")} onClick={() => setRateSort("rate")}>오답률 높은 순</button>
+                          </div>
+                        </div>
+                        <RateTable rows={rateRows} nItems={st.nItems} />
+                      </>
+                    )}
+                  </section>
+                )}
+              </>
+            )}
+          </>
         )}
-        {items.map((it) => (
-          <button key={it.id} className={"sc-chip" + (value === it.id ? " on" : "")} onClick={() => onChange(it.id)}>{it.label}</button>
-        ))}
-        {items.length === 0 && <span className="sc-dim">없음</span>}
-      </div>
+      </main>
+
+      {msg && <div className="sc-toast no-print">{msg}</div>}
+
+      {/* ── 입력 패널(오른쪽 드로어) ── */}
+      {(editStudent && exam) && <div className="scrim no-print" onClick={() => setEditId(null)} />}
+      <aside className={"drawer no-print" + (editStudent && exam ? " open" : "")}>
+        {editStudent && exam && (
+          <ScoreEditor key={exam.id + editStudent.id} exam={exam} student={editStudent} existing={byStudent[editStudent.id]}
+            onSaved={async () => { await reloadScores(); setEditId(null); }} onCancel={() => setEditId(null)} />
+        )}
+      </aside>
+
+      {/* ── 학생 지표 팝업 ── */}
+      {popStudent && (
+        <StudentPopup student={popStudent} exams={exams} byExam={byExam}
+          onClose={() => setPopId(null)}
+          onPrint={(rows, weak) => { setPopId(null); setPrint({ kind: "student", student: popStudent, rows, weak }); }}
+          onEdit={() => { setPopId(null); setModal({ kind: "studentEdit", student: popStudent }); }}
+          onRetire={() => retire(popStudent)} />
+      )}
+
+      {/* ── 등록·수정·퇴원 팝업 ── */}
+      {modal && modal.kind === "student" && <StudentAddModal sel={sel} onClose={() => setModal(null)} onDone={async () => { setModal(null); await reload(); }} />}
+      {modal && modal.kind === "studentEdit" && <StudentEditModal student={modal.student} onClose={() => setModal(null)} onDone={async () => { setModal(null); await reload(); }} />}
+      {modal && modal.kind === "exam" && <ExamModal exam={modal.exam} sel={sel} onClose={() => setModal(null)}
+        onDone={async (id) => { setModal(null); await reload(); if (id) setExamId(id); }} />}
+      {modal && modal.kind === "retired" && (
+        <Modal title="퇴원 학생" sub="점수 기록은 보존 · 명단·원내 평균·석차에서만 제외" onClose={() => setModal(null)}>
+          {retired.length === 0 && <p className="sc-dim">퇴원 학생이 없습니다.</p>}
+          {retired.length > 0 && (
+            <table className="sc-tbl sc-plain"><tbody>
+              {retired.map((s) => (
+                <tr key={s.id}>
+                  <td><b>{s.name}</b></td>
+                  <td className="sc-dim">{s.school} {gradeLabel(String(s.grade || ""))}{s.retiredAt ? " · " + s.retiredAt + " 퇴원" : ""}</td>
+                  <td className="acts"><button className="btn sm primary" onClick={() => restore(s)}>복원</button> <button className="btn sm sc-ghost" onClick={() => purge(s)}>완전 삭제</button></td>
+                </tr>
+              ))}
+            </tbody></table>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }
 
-const schoolsOf = (arr) => [...new Set(arr.map((x) => x.school).filter(Boolean))].sort(ko);
-const gradesOf = (arr, school) => [...new Set(arr.filter((x) => x.school === school).map((x) => String(x.grade || "")).filter(Boolean))].sort();
-const gradeLabel = (g) => (g ? g + "학년" : "학년 미정");
-const shortExam = (e) => `${e.grade ? e.grade + "학년 " : ""}${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}${e.year ? " (" + e.year + ")" : ""}`.trim();
-
-/* 학교 칩 → 학년 칩 → 년도 칩 → 시험 칩 */
-const yearsOf = (arr, school, grade) => [...new Set(arr.filter((x) => x.school === school && String(x.grade || "") === grade).map((x) => String(x.year || "")).filter(Boolean))].sort().reverse();
-function ExamChipLabel({ e }) {
+/* ───────── 표 셀 ───────── */
+function ObjCell({ sc, exam, max }) {
+  if (!sc || sc.mode === "total") return sc ? <span className="sc-dim">총점만</span> : null;
+  const items = objModeOf(sc) === "items";
+  const wrong = sc.objWrong || [];
   return (
     <>
-      {e.reportId && <span className="sc-ok">✔</span>}
-      {`${e.semester ? e.semester + "학기 " : ""}${e.round ? e.round + "차 " : ""}${e.subject || ""}`.trim()}
-      {e.createdStr && <span className="sc-chipdate">{e.createdStr}</span>}
+      <span className="score"><span className="v">{fmt(sc.obj)}</span><span className="d">/ {max.obj}</span></span>
+      {items && <span className="wrongs">{wrong.length ? wrong.map((k) => <b key={k}>{k}</b>) : <span className="none">전부 정답</span>}</span>}
     </>
   );
 }
-function ExamPicker({ exams, examId, onChange }) {
-  const schools = schoolsOf(exams);
-  const cur = exams.find((e) => e.id === examId);
-  const [school, setSchool] = useState(cur ? cur.school : schools[0] || "");
-  const g0 = cur ? String(cur.grade || "") : (gradesOf(exams, schools[0] || "")[0] || "");
-  const [grade, setGrade] = useState(g0);
-  const [year, setYear] = useState(cur ? String(cur.year || "") : (yearsOf(exams, schools[0] || "", g0)[0] || ""));
-  useEffect(() => {
-    if (!cur) return;
-    if (cur.school !== school) setSchool(cur.school);
-    if (String(cur.grade || "") !== grade) setGrade(String(cur.grade || ""));
-    if (String(cur.year || "") !== year) setYear(String(cur.year || ""));
-    /* eslint-disable-next-line */
-  }, [examId]);
-  const grades = gradesOf(exams, school);
-  const years = yearsOf(exams, school, grade);
-  const list = exams.filter((e) => e.school === school && String(e.grade || "") === grade && String(e.year || "") === year);
-  const first = (sc, g, y) => exams.find((e) => e.school === sc && String(e.grade || "") === g && String(e.year || "") === y);
-  const pickSchool = (sc) => { const g = gradesOf(exams, sc)[0] || ""; const y = yearsOf(exams, sc, g)[0] || ""; setSchool(sc); setGrade(g); setYear(y); const f = first(sc, g, y); onChange(f ? f.id : ""); };
-  const pickGrade = (g) => { const y = yearsOf(exams, school, g)[0] || ""; setGrade(g); setYear(y); const f = first(school, g, y); onChange(f ? f.id : ""); };
-  const pickYear = (y) => { setYear(y); const f = first(school, grade, y); onChange(f ? f.id : ""); };
+function SubjCell({ sc, exam, max }) {
+  if (!sc || sc.mode === "total") return null;
+  if (sc.subjPending) return <span className="sc-dim">채점 전 · 보류</span>;
+  const items = subjModeOf(sc) === "items";
+  const lost = items ? (exam.items || []).filter((it) => it.kind === "subj").map((it) => {
+    const e = sc.subjEarned && sc.subjEarned[it.key] != null ? num(sc.subjEarned[it.key]) : num(it.pts);
+    return { key: it.key, d: r1(num(it.pts) - e) };
+  }).filter((x) => x.d > 0) : [];
   return (
-    <div className="sc-picker">
-      <Chips label="학교" items={schools.map((x) => ({ id: x, label: x }))} value={school} onChange={pickSchool} />
-      <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={grade} onChange={pickGrade} />
-      <Chips label="년도" items={years.map((y) => ({ id: y, label: y }))} value={year} onChange={pickYear} />
-      <Chips label="시험" items={list.map((e) => ({ id: e.id, label: <ExamChipLabel e={e} /> }))} value={examId} onChange={onChange} />
-    </div>
+    <>
+      <span className="score"><span className="v">{fmt(sc.subj)}</span><span className="d">/ {max.subj}</span></span>
+      {items && <span className="wrongs">{lost.length ? lost.map((x) => <b key={x.key} className="s">{x.key} -{x.d}</b>) : <span className="none">전부 만점</span>}</span>}
+    </>
   );
 }
 
-/* ───────── 1. 점수 입력 ───────── */
-function InputView({ students, exams, go }) {
-  const [examId, setExamId] = useState(exams[0] ? exams[0].id : "");
-  const exam = exams.find((e) => e.id === examId);
-  const [scores, setScores] = useState([]);
-  const [showAll, setShowAll] = useState(false);
-  const [editId, setEditId] = useState(null);
-
-  const loadScores = async () => {
-    if (!examId) { setScores([]); return; }
-    setScores(await listScoresByExam(examId));
-  };
-  useEffect(() => { setEditId(null); loadScores(); /* eslint-disable-next-line */ }, [examId]);
-
-  if (!exams.length) {
-    return (
-      <div className="panel">
-        <p className="empty">등록된 시험이 없습니다. 리포트 탭에서 「목록에 저장」하면 자동으로 등록되고, 리포트 없는 시험은 <button className="btn sm" onClick={() => go("manage")}>등록</button>에서 추가합니다.</p>
-      </div>
-    );
-  }
-
-  const roster = students.filter((s) =>
-    showAll || !exam || ((!exam.school || s.school === exam.school) && (!exam.grade || String(s.grade) === String(exam.grade))));
-  const byStudent = Object.fromEntries(scores.map((s) => [s.studentId, s]));
-  const max = exam ? examMax(exam) : null;
-  const doneCount = roster.filter((s) => byStudent[s.id] && !byStudent[s.id].subjPending).length;
-  const pendingCount = roster.filter((s) => byStudent[s.id] && byStudent[s.id].subjPending).length;
-
-
+function FeedbackCell({ value, onSave }) {
+  const v = value || {};
+  const [memo, setMemo] = useState(v.memo || "");
+  const done = !!v.done;
   return (
-    <div className="panel">
-      <ExamPicker exams={exams} examId={examId} onChange={setExamId} />
-      {exam && (
-        <div className="panel-row">
-          <span className="sc-note">만점 {max.total} (객관식 {max.obj} · 서술형 {max.subj}) · 입력 {doneCount}/{roster.length}명{pendingCount ? ` (서술형 보류 ${pendingCount}명)` : ""}{exam.reportId ? "" : " · 리포트 미연결(문항별 체크 불가)"}</span>
-          <span className="spacer" />
-          <label className="sc-check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> 다른 학교·학년 학생도 보기</label>
-        </div>
-      )}
+    <span className={"sc-fb" + (done ? " done" : "")}>
+      <input type="checkbox" checked={done} title="학부모 피드백 완료" onChange={(e) => onSave({ done: e.target.checked, memo, date: e.target.checked ? today() : "" })} />
+      <input className="memo" placeholder="메모" title={memo} value={memo} onChange={(e) => setMemo(e.target.value)}
+        onBlur={() => { if (memo !== (v.memo || "")) onSave({ done, memo, date: v.date || "" }); }}
+        onKeyDown={(e) => { if (e.key === "Enter") e.target.blur(); }} />
+      {done && v.date && <span className="d">{v.date.slice(5)}</span>}
+    </span>
+  );
+}
 
-      {exam && roster.length === 0 && (
-        <p className="empty">{exam.school} {exam.grade}학년 학생이 없습니다. <button className="btn sm" onClick={() => go("manage")}>등록</button></p>
-      )}
+/* ───────── 팝업 틀 ───────── */
+function Modal({ title, sub, wide, head, children, onClose, foot }) {
+  return (
+    <>
+      <div className="scrim no-print" onClick={onClose} />
+      <div className={"sc-modal no-print" + (wide ? " wide" : "")}>
+        <div className="m-head"><h3>{title}</h3>{sub && <span className="sub">{sub}</span>}<span className="spacer" />{head}<button className="btn sm sc-ghost" onClick={onClose}>✕</button></div>
+        <div className="m-body">{children}</div>
+        {foot && <div className="m-foot">{foot}</div>}
+      </div>
+    </>
+  );
+}
 
-      {exam && roster.length > 0 && (
-        <table className="ltable sc-table">
-          <thead>
-            <tr><th>학생</th><th>입력 방식</th><th className="num">객관식</th><th className="num">서술형</th><th className="num">총점</th><th></th></tr>
-          </thead>
-          <tbody>
-            {roster.map((s) => {
-              const sc = byStudent[s.id];
-              return (
-                <React.Fragment key={s.id}>
-                  <tr className={editId === s.id ? "sc-editing" : ""}>
-                    <td><b>{s.name}</b> <span className="sc-dim">{s.school} {s.grade}학년</span></td>
-                    <td>{sc ? <>{modeText(sc)}{sc.subjPending && <span className="sc-pend">서술형 보류</span>}</> : <span className="sc-dim">미입력</span>}</td>
-                    <td className="num">{sc ? fmt(sc.obj) : ""}</td>
-                    <td className="num">{sc ? (sc.subjPending ? <span className="sc-dim">보류</span> : fmt(sc.subj)) : ""}</td>
-                    <td className="num"><b>{sc ? fmt(sc.total) : ""}</b>{sc && sc.subjPending && <span className="sc-dim"> (객관식만)</span>}</td>
-                    <td className="acts">
-                      <button className={"btn sm" + (sc && !sc.subjPending ? "" : " primary")} onClick={() => setEditId(editId === s.id ? null : s.id)}>
-                        {editId === s.id ? "닫기" : sc ? (sc.subjPending ? "서술형 입력" : "수정") : "입력"}
-                      </button>
-                    </td>
-                  </tr>
-                  {editId === s.id && (
-                    <tr className="sc-editor-row">
-                      <td colSpan={6}>
-                        <ScoreEditor exam={exam} student={s} existing={sc}
-                          onSaved={async () => { await loadScores(); setEditId(null); }}
-                          onCancel={() => setEditId(null)} />
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              );
-            })}
-          </tbody>
-        </table>
+/* ───────── 학생 지표 팝업 ───────── */
+function StudentPopup({ student, exams, byExam, onClose, onPrint, onEdit, onRetire }) {
+  const rows = useMemo(() => {
+    const out = [];
+    exams.forEach((ex) => {
+      const all = byExam[ex.id] || [];
+      const sc = all.find((s) => s.studentId === student.id);
+      if (!sc) return;
+      const st = examStats(ex, all);
+      out.push({ exam: ex, sc, st, rank: rankOf(sc.total, all.filter((s) => !s.subjPending)), n: st.n, max: examMax(ex) });
+    });
+    out.sort((a, b) =>
+      (Number(a.exam.year) || 0) - (Number(b.exam.year) || 0) ||
+      (Number(a.exam.semester) || 0) - (Number(b.exam.semester) || 0) ||
+      (Number(a.exam.round) || 0) - (Number(b.exam.round) || 0));
+    return out;
+  }, [student.id, exams, byExam]);
+  const weak = useMemo(() => weakTypes(rows), [rows]);
+  const fin = rows.filter((r) => !r.sc.subjPending && r.sc.total != null);
+  const last = fin[fin.length - 1];
+  const avgMe = fin.length ? r1(fin.reduce((s, r) => s + num(r.sc.total), 0) / fin.length) : null;
+  const diffs = fin.filter((r) => r.st.avg != null).map((r) => num(r.sc.total) - r.st.avg);
+  const avgDiff = diffs.length ? r1(diffs.reduce((s, x) => s + x, 0) / diffs.length) : null;
+  return (
+    <Modal wide title={student.name} sub={`${student.school} ${gradeLabel(String(student.grade || ""))} · 시험 ${rows.length}회`} onClose={onClose}
+      head={<>
+        <button className="btn sm" disabled={!rows.length} onClick={() => onPrint(rows, weak)}>인쇄 / PDF</button>
+        <button className="btn sm sc-ghost" onClick={onEdit}>수정</button>
+        {!student.retired && <button className="btn sm sc-warn" onClick={onRetire}>퇴원 처리</button>}
+      </>}>
+      {rows.length === 0 && <p className="sc-blank">{student.name} 학생의 점수 기록이 없습니다.</p>}
+      {rows.length > 0 && (
+        <>
+          <div className="sc-stats four">
+            <Stat k="최근 시험" v={last ? fmt(last.sc.total) : "–"} />
+            <Stat k={`평균 (${fin.length}회)`} v={fmt(avgMe)} />
+            <Stat k="원내 평균 대비" v={avgDiff == null ? "–" : (avgDiff > 0 ? "+" : "") + avgDiff} />
+            <Stat k="최근 원내 석차" v={last ? `${last.rank} / ${last.n}` : "–"} />
+          </div>
+          <TrendChart rows={rows} />
+          <StudentTable rows={rows} />
+          {weak.length > 0 && <WeakTable weak={weak} />}
+        </>
       )}
-    </div>
+    </Modal>
+  );
+}
+
+/* ───────── 학생 등록 / 수정 ───────── */
+function StudentAddModal({ sel, onClose, onDone }) {
+  const [school, setSchool] = useState(sel ? sel.school : "");
+  const [grade, setGrade] = useState(sel ? sel.grade : "");
+  const [memo, setMemo] = useState("");
+  const [names, setNames] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const list = names.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+    if (!school.trim() || !String(grade).trim()) { alert("학교와 학년을 적어주세요."); return; }
+    if (!list.length) { alert("이름을 한 명 이상 적어주세요."); return; }
+    setBusy(true);
+    try { await addStudentsBulk(list.map((name) => ({ name, school: school.trim(), grade: String(grade).trim(), memo }))); await onDone(); }
+    catch (e) { alert("등록 실패: " + e.message); setBusy(false); }
+  };
+  return (
+    <Modal title="학생 등록" onClose={onClose}
+      foot={<><button className="btn sm" onClick={onClose}>취소</button><button className="btn sm primary" disabled={busy} onClick={save}>추가</button></>}>
+      <div className="sc-frow">
+        <label className="w2"><span>학교</span><input placeholder="예: 대청고" value={school} onChange={(e) => setSchool(e.target.value)} /></label>
+        <label><span>학년</span><input placeholder="예: 1" value={grade} onChange={(e) => setGrade(e.target.value)} /></label>
+        <label><span>메모</span><input value={memo} onChange={(e) => setMemo(e.target.value)} /></label>
+      </div>
+      <p className="sc-dim sc-tiny">이름 — 여러 명이면 줄바꿈이나 쉼표로 구분</p>
+      <textarea className="sc-area" placeholder="김나윤, 김민경, 백채은 …" value={names} onChange={(e) => setNames(e.target.value)} />
+    </Modal>
+  );
+}
+function StudentEditModal({ student, onClose, onDone }) {
+  const [f, setF] = useState({ name: student.name || "", school: student.school || "", grade: String(student.grade || ""), memo: student.memo || "" });
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const save = async () => {
+    if (!f.name.trim() || !f.school.trim()) { alert("이름과 학교를 적어주세요."); return; }
+    await saveStudent(student.id, { name: f.name.trim(), school: f.school.trim(), grade: f.grade.trim(), memo: f.memo });
+    await onDone();
+  };
+  return (
+    <Modal title="학생 정보 수정" onClose={onClose}
+      foot={<><button className="btn sm" onClick={onClose}>취소</button><button className="btn sm primary" onClick={save}>저장</button></>}>
+      <div className="sc-frow">
+        <label><span>이름</span><input placeholder="이름" value={f.name} onChange={set("name")}/></label>
+        <label><span>학교</span><input placeholder="학교" value={f.school} onChange={set("school")}/></label>
+        <label><span>학년</span><input placeholder="학년" value={f.grade} onChange={set("grade")}/></label>
+        <label><span>메모</span><input placeholder="메모" value={f.memo} onChange={set("memo")}/></label>
+      </div>
+    </Modal>
+  );
+}
+
+/* ───────── 시험 등록 / 수정 ───────── */
+function ExamModal({ exam, sel, onClose, onDone }) {
+  const linked = !!(exam && exam.items && exam.items.length);
+  const [f, setF] = useState(exam ? {
+    year: exam.year || "", school: exam.school || "", grade: String(exam.grade || ""), semester: exam.semester || "", round: exam.round || "",
+    subject: exam.subject || "", objMax: exam.objMax ?? "", subjMax: exam.subjMax ?? ""
+  } : { year: String(new Date().getFullYear()), school: sel ? sel.school : "", grade: sel ? sel.grade : "", semester: "", round: "", subject: "", objMax: "", subjMax: "" });
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const save = async () => {
+    if (!f.school || !f.year || !f.semester || !f.round) { alert("년도·학교·학기·차수는 꼭 적어주세요."); return; }
+    const v = { year: String(f.year).trim(), school: String(f.school).trim(), grade: String(f.grade).trim(), semester: String(f.semester).trim(), round: String(f.round).trim(), subject: String(f.subject).trim() };
+    if (!linked) { v.objMax = num(f.objMax); v.subjMax = num(f.subjMax); if (!exam) { v.reportId = ""; v.items = []; } }
+    try { const id = await saveExam(exam ? exam.id : null, v); await onDone(id); }
+    catch (e) { alert("저장 실패: " + e.message); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`${examLabel(exam)} 시험과 이 시험의 점수 기록을 모두 삭제할까요? (리포트는 지워지지 않습니다)`)) return;
+    await deleteExam(exam.id); await onDone("");
+  };
+  return (
+    <Modal title={exam ? "시험 수정" : "시험 등록"} onClose={onClose}
+      foot={<>{exam && <button className="btn sm sc-warn" onClick={remove}>시험 삭제</button>}<span className="spacer" /><button className="btn sm" onClick={onClose}>취소</button><button className="btn sm primary" onClick={save}>{exam ? "저장" : "추가"}</button></>}>
+      <div className="sc-frow">
+        <label><span>년도</span><input placeholder="년도" value={f.year} onChange={set("year")}/></label>
+        <label><span>학교</span><input placeholder="학교" value={f.school} onChange={set("school")}/></label>
+        <label><span>학년</span><input placeholder="학년" value={f.grade} onChange={set("grade")}/></label>
+        <label><span>학기</span><input placeholder="학기" value={f.semester} onChange={set("semester")}/></label>
+      </div>
+      <div className="sc-frow">
+        <label><span>차수</span><input placeholder="차수" value={f.round} onChange={set("round")}/></label>
+        <label className={linked ? "w3" : ""}><span>과목</span><input placeholder="과목 (예: 공통영어2)" value={f.subject} onChange={set("subject")}/></label>
+        {!linked && <label><span>객관식 만점</span><input placeholder="객관식 만점" value={f.objMax} onChange={set("objMax")}/></label>}
+        {!linked && <label><span>서술형 만점</span><input placeholder="서술형 만점" value={f.subjMax} onChange={set("subjMax")}/></label>}
+      </div>
+      <p className="sc-dim sc-tiny">{linked ? "리포트와 연결된 시험 — 문항·배점은 리포트에서 자동으로 가져옵니다." : "리포트를 저장하면 그 시험은 자동으로 생깁니다. 이 칸은 리포트 없이 점수만 기록할 시험을 만들 때만."}</p>
+    </Modal>
   );
 }
 
@@ -378,77 +685,6 @@ function ScoreEditor({ exam, student, existing, onSaved, onCancel }) {
   );
 }
 
-/* ───────── 2. 오답률 ───────── */
-function RateView({ exams, students, onReportUpdated, onPrint }) {
-  const [examId, setExamId] = useState(exams[0] ? exams[0].id : "");
-  const exam = exams.find((e) => e.id === examId);
-  const [scores, setScores] = useState(null);
-  const [sort, setSort] = useState("no");
-  const [msg, setMsg] = useState("");
-
-  useEffect(() => {
-    setMsg("");
-    if (!examId) { setScores([]); return; }
-    setScores(null);
-    listScoresByExam(examId).then(setScores).catch(() => setScores([]));
-  }, [examId]);
-
-  const st = useMemo(() => (exam && scores ? examStats(exam, scores) : null), [exam, scores]);
-
-  const apply = async () => {
-    if (!exam.reportId) return;
-    if (!st.nItems) { alert("문항별 체크로 입력한 학생이 없어 오답률을 계산할 수 없습니다."); return; }
-    try {
-      const stats = { n: st.n, nItems: st.nItems, avg: st.avg, objAvg: st.objAvg, subjAvg: st.subjAvg, updatedAt: new Date().toISOString().slice(0, 10) };
-      const data = await applyStatsToReport(exam.reportId, st.errorRate, stats);
-      setMsg("리포트 1면에 반영했어요.");
-      if (onReportUpdated) onReportUpdated(exam.reportId, data);
-    } catch (e) { alert("반영 실패: " + e.message); }
-  };
-
-  const rows = st ? [...st.rows] : [];
-  if (sort === "rate") rows.sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1));
-
-  return (
-    <div className="panel">
-      <ExamPicker exams={exams} examId={examId} onChange={setExamId} />
-      {!exams.length && <p className="empty">등록된 시험이 없습니다.</p>}
-      {exam && scores === null && <p className="empty">불러오는 중…</p>}
-      {st && (
-        <>
-          <div className="panel-row">
-            <span className="spacer" />
-            {exam.reportId && <button className="btn sm" onClick={apply}>리포트 1면에 반영</button>}
-            <button className="btn sm primary" disabled={!st.n} onClick={() => onPrint({ kind: "exam", exam, st, scores: scores.map((x) => ({ ...x, _name: (students.find((u) => u.id === x.studentId) || {}).name || "" })) })}>통계 인쇄 / PDF</button>
-            {msg && <span className="busy">{msg}</span>}
-          </div>
-          <div className="sc-stats">
-            <Stat k="점수 입력" v={`${st.n}명${st.pending ? ` (+보류 ${st.pending})` : ""}`} />
-            <Stat k="문항 체크" v={`${st.nItems}명`} />
-            <Stat k="평균" v={fmt(st.avg)} />
-            <Stat k="객관식 평균" v={fmt(st.objAvg)} />
-            <Stat k="서술형 평균" v={fmt(st.subjAvg)} />
-            <Stat k="최고 / 최저" v={st.n ? `${st.max} / ${st.min}` : "–"} />
-          </div>
-          {!(exam.items && exam.items.length) && <p className="empty">리포트와 연결되지 않은 시험이라 문항별 오답률은 없습니다.</p>}
-          {exam.items && exam.items.length > 0 && (
-            <>
-              <div className="panel-row">
-                <span className="sc-dim">오답률 = 문항별 체크 {st.nItems}명 기준 (서술형은 채점 완료 {st.nItemsSubj}명 기준, 보류 학생 제외)</span>
-                <span className="spacer" />
-                <div className="sc-seg">
-                  <button className={"sc-seg-btn" + (sort === "no" ? " on" : "")} onClick={() => setSort("no")}>번호순</button>
-                  <button className={"sc-seg-btn" + (sort === "rate" ? " on" : "")} onClick={() => setSort("rate")}>오답률 높은 순</button>
-                </div>
-              </div>
-              <RateTable rows={rows} nItems={st.nItems} />
-            </>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
 
 function RateTable({ rows, nItems, compact }) {
   return (
@@ -477,30 +713,6 @@ function Stat({ k, v }) {
 }
 
 /* ───────── 3. 학생 지표 ───────── */
-function useStudentRows(sid, exams) {
-  const [rows, setRows] = useState(null);
-  useEffect(() => {
-    if (!sid) { setRows([]); return; }
-    setRows(null);
-    (async () => {
-      const mine = await listScoresByStudent(sid);
-      const out = [];
-      for (const sc of mine) {
-        const ex = exams.find((e) => e.id === sc.examId);
-        if (!ex) continue;
-        const all = await listScoresByExam(ex.id);
-        const st = examStats(ex, all);
-        out.push({ exam: ex, sc, st, rank: rankOf(sc.total, all), n: st.n, max: examMax(ex) });
-      }
-      out.sort((a, b) =>
-        (Number(a.exam.year) || 0) - (Number(b.exam.year) || 0) ||
-        (Number(a.exam.semester) || 0) - (Number(b.exam.semester) || 0) ||
-        (Number(a.exam.round) || 0) - (Number(b.exam.round) || 0));
-      setRows(out);
-    })().catch(() => setRows([]));
-  }, [sid, exams]);
-  return rows;
-}
 
 function weakTypes(rows) {
   const m = {};
@@ -517,43 +729,6 @@ function weakTypes(rows) {
   return Object.values(m).filter((x) => x.wrong > 0).sort((a, b) => b.wrong - a.wrong || b.wrong / b.total - a.wrong / a.total).slice(0, 6);
 }
 
-function StudentView({ students, exams, onPrint }) {
-  const schools = schoolsOf(students);
-  const [school, setSchool] = useState(schools[0] || "");
-  const [grade, setGrade] = useState(gradesOf(students, schools[0] || "")[0] || "");
-  const grades = gradesOf(students, school);
-  const list = students.filter((s) => s.school === school && String(s.grade || "") === grade);
-  const [sid, setSid] = useState(list[0] ? list[0].id : "");
-  const pickSchool = (sc) => { const g = gradesOf(students, sc)[0] || ""; setSchool(sc); setGrade(g); const f = students.find((x) => x.school === sc && String(x.grade || "") === g); setSid(f ? f.id : ""); };
-  const pickGrade = (g) => { setGrade(g); const f = students.find((x) => x.school === school && String(x.grade || "") === g); setSid(f ? f.id : ""); };
-  const student = students.find((s) => s.id === sid);
-  const rows = useStudentRows(sid, exams);
-  const weak = useMemo(() => weakTypes(rows), [rows]);
-
-  return (
-    <div className="panel">
-      <div className="sc-picker">
-        <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={school} onChange={pickSchool} />
-        <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={grade} onChange={pickGrade} />
-        <Chips label="학생" items={list.map((s) => ({ id: s.id, label: s.name }))} value={sid} onChange={setSid} />
-      </div>
-      {!student && <p className="empty">학생을 선택하세요.</p>}
-      {student && rows === null && <p className="empty">불러오는 중…</p>}
-      {student && rows && rows.length === 0 && <p className="empty">{student.name} 학생의 점수 기록이 없습니다.</p>}
-      {student && rows && rows.length > 0 && (
-        <>
-          <div className="panel-row">
-            <span className="spacer" />
-            <button className="btn sm primary" onClick={() => onPrint({ kind: "student", student, rows, weak })}>학생 지표 인쇄 / PDF</button>
-          </div>
-          <TrendChart rows={rows} />
-          <StudentTable rows={rows} />
-          {weak.length > 0 && <WeakTable weak={weak} />}
-        </>
-      )}
-    </div>
-  );
-}
 
 function StudentTable({ rows, compact }) {
   return (
@@ -610,7 +785,7 @@ function TrendChart({ rows }) {
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="시험별 점수 추이">
         {[0, 25, 50, 75, 100].map((g) => (
           <g key={g}>
-            <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} className="sc-grid" />
+            <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} className="sc-tbl" />
             <text x={L - 8} y={y(g) + 4} className="sc-axis" textAnchor="end">{g}</text>
           </g>
         ))}
@@ -708,204 +883,3 @@ function StudentPrint({ student, rows, weak }) {
   );
 }
 
-/* ───────── 4. 등록 (학생 / 시험 토글) ───────── */
-function ManageView({ students, exams, reload }) {
-  const [kind, setKind] = useState("students");
-  return (
-    <>
-      <div className="panel">
-        <div className="sc-seg sc-seg-lg">
-          <button className={"sc-seg-btn" + (kind === "students" ? " on" : "")} onClick={() => setKind("students")}>학생 등록</button>
-          <button className={"sc-seg-btn" + (kind === "exams" ? " on" : "")} onClick={() => setKind("exams")}>시험 등록</button>
-        </div>
-      </div>
-      {kind === "students" ? <StudentManager students={students} exams={exams} reload={reload} /> : <ExamManager exams={exams} reload={reload} />}
-    </>
-  );
-}
-
-/* ───────── 4-1. 학생 등록 ───────── */
-const EMPTY_STUDENT = { name: "", school: "", grade: "", memo: "" };
-
-function StudentManager({ students, exams, reload }) {
-  const schools = [...new Set([...schoolsOf(students), ...schoolsOf(exams)])].sort(ko);
-  const [filter, setFilter] = useState("");
-  const [gfilter, setGfilter] = useState("");
-  const [form, setForm] = useState({ ...EMPTY_STUDENT });
-  const [editId, setEditId] = useState(null);
-  const [bulk, setBulk] = useState("");
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const pickSchool = (s) => { setFilter(s); setGfilter(""); if (!editId) setForm((f) => ({ ...f, school: s })); };
-  const pickGrade = (g) => { setGfilter(g); if (!editId && g) setForm((f) => ({ ...f, grade: g })); };
-  const grades = filter ? gradesOf(students, filter) : [];
-
-  const save = async () => {
-    if (!form.name.trim()) { alert("이름을 입력하세요."); return; }
-    if (!form.school.trim()) { alert("학교를 입력하세요."); return; }
-    await saveStudent(editId, { name: form.name.trim(), school: form.school.trim(), grade: String(form.grade).trim(), memo: form.memo || "" });
-    setForm((f) => ({ ...EMPTY_STUDENT, school: f.school, grade: f.grade }));
-    setEditId(null);
-    reload();
-  };
-  const saveBulk = async () => {
-    const names = bulk.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
-    if (!names.length) return;
-    if (!form.school.trim() || !String(form.grade).trim()) { alert("일괄 추가는 위 칸에 학교·학년을 먼저 적어주세요."); return; }
-    await addStudentsBulk(names.map((name) => ({ name, school: form.school.trim(), grade: String(form.grade).trim(), memo: "" })));
-    setBulk("");
-    reload();
-  };
-  const remove = async (s) => {
-    if (!window.confirm(`${s.name} 학생과 이 학생의 점수 기록을 모두 삭제할까요?`)) return;
-    await deleteStudent(s.id);
-    reload();
-  };
-
-  const list = students.filter((s) => (!filter || s.school === filter) && (!gfilter || String(s.grade || "") === gfilter));
-
-  return (
-    <div className="panel">
-      <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={filter} onChange={pickSchool} allLabel="전체" />
-      {filter && <Chips label="학년" items={grades.map((g) => ({ id: g, label: gradeLabel(g) }))} value={gfilter} onChange={pickGrade} allLabel="전체" />}
-      <div className="sc-form">
-        <div className="panel-row">
-          <input className="sc-in" placeholder="이름" value={form.name} onChange={set("name")} />
-          <input className="sc-in" placeholder="학교 (예: 대청고)" value={form.school} onChange={set("school")} list="sc-schools" />
-          <datalist id="sc-schools">{schools.map((s) => <option key={s} value={s} />)}</datalist>
-          <input className="sc-in sc-in-s" placeholder="학년" value={form.grade} onChange={set("grade")} />
-          <input className="sc-in" placeholder="메모" value={form.memo} onChange={set("memo")} />
-          <button className="btn sm primary" onClick={save}>{editId ? "수정 저장" : "추가"}</button>
-          {editId && <button className="btn sm" onClick={() => { setEditId(null); setForm({ ...EMPTY_STUDENT, school: filter }); }}>취소</button>}
-        </div>
-        <div className="panel-row">
-          <textarea className="sc-bulk" placeholder="여러 명 한 번에: 이름을 줄바꿈이나 쉼표로 구분해 붙여넣기 (학교·학년은 위 칸 값 사용)" value={bulk} onChange={(e) => setBulk(e.target.value)} />
-          <button className="btn sm" onClick={saveBulk}>일괄 추가</button>
-        </div>
-      </div>
-      <p className="sc-dim">{filter || "전체"}{gfilter ? " " + gfilter + "학년" : ""} {list.length}명</p>
-      {list.length === 0 && <p className="empty">학생이 없습니다. 위에서 추가하세요.</p>}
-      {list.length > 0 && (
-        <table className="ltable sc-table">
-          <thead><tr><th>이름</th><th>학교</th><th>학년</th><th>메모</th><th></th></tr></thead>
-          <tbody>
-            {list.map((s) => (
-              <tr key={s.id}>
-                <td><b>{s.name}</b></td><td>{s.school}</td><td>{s.grade}</td><td className="sc-dim">{s.memo}</td>
-                <td className="acts">
-                  <button className="btn sm" onClick={() => { setEditId(s.id); setForm({ ...EMPTY_STUDENT, ...s }); }}>수정</button>
-                  <button className="btn sm" onClick={() => remove(s)}>삭제</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  );
-}
-
-/* ───────── 5. 시험 등록 ───────── */
-const EMPTY_EXAM = { year: "", school: "", grade: "", semester: "", round: "", subject: "", objMax: "", subjMax: "", reportId: "", items: [] };
-
-function ExamManager({ exams, reload }) {
-  const schools = schoolsOf(exams);
-  const [filter, setFilter] = useState("");
-  const [form, setForm] = useState(EMPTY_EXAM);
-  const [editId, setEditId] = useState(null);
-  const [reports, setReports] = useState(null);
-  const [repId, setRepId] = useState("");
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
-
-  useEffect(() => { listReports().then(setReports).catch(() => setReports([])); }, []);
-  const linked = new Set(exams.map((e) => e.reportId).filter(Boolean));
-
-  const pickReport = (id) => {
-    setRepId(id);
-    const rp = (reports || []).find((r) => r.id === id);
-    if (!rp) return;
-    try {
-      const data = JSON.parse(rp.json);
-      const meta = metaFromTitle(data.title || rp.title);
-      const items = itemsFromReport(data);
-      setEditId(null);
-      setForm({ ...EMPTY_EXAM, ...meta, reportId: id, items });
-    } catch (e) { alert("리포트 읽기 실패: " + e.message); }
-  };
-
-  const save = async () => {
-    if (!form.school || !form.year || !form.semester || !form.round) { alert("년도·학교·학기·차수는 꼭 적어주세요."); return; }
-    const v = {
-      year: String(form.year).trim(), school: String(form.school).trim(), grade: String(form.grade).trim(),
-      semester: String(form.semester).trim(), round: String(form.round).trim(), subject: String(form.subject).trim(),
-      reportId: form.reportId || "", items: form.items || []
-    };
-    if (!v.items.length) { v.objMax = num(form.objMax); v.subjMax = num(form.subjMax); }
-    await saveExam(editId, v);
-    setForm(EMPTY_EXAM); setEditId(null); setRepId("");
-    reload();
-  };
-  const remove = async (e) => {
-    if (!window.confirm(`${examLabel(e)} 시험과 이 시험의 점수 기록을 모두 삭제할까요? (리포트는 지워지지 않습니다)`)) return;
-    await deleteExam(e.id);
-    reload();
-  };
-
-  const mx = form.items && form.items.length ? examMax(form) : null;
-  const list = exams.filter((e) => !filter || e.school === filter);
-
-  return (
-    <div className="panel">
-      <p className="sc-note">리포트 탭에서 「목록에 저장」한 리포트는 <b>자동으로 시험에 등록</b>됩니다(문항·배점 포함). 여기선 리포트 없는 시험 추가와 수정·삭제만.</p>
-      <div className="sc-form">
-        <div className="panel-row">
-          <select className="sc-select" value={repId} onChange={(e) => pickReport(e.target.value)}>
-            <option value="">저장된 리포트에서 가져오기 (문항·배점 자동)</option>
-            {(reports || []).map((r) => <option key={r.id} value={r.id}>{linked.has(r.id) ? "✓ " : ""}{r.title}</option>)}
-          </select>
-        </div>
-        <div className="panel-row">
-          <input className="sc-in sc-in-s" placeholder="년도" value={form.year} onChange={set("year")} />
-          <input className="sc-in" placeholder="학교" value={form.school} onChange={set("school")} />
-          <input className="sc-in sc-in-s" placeholder="학년" value={form.grade} onChange={set("grade")} />
-          <input className="sc-in sc-in-s" placeholder="학기" value={form.semester} onChange={set("semester")} />
-          <input className="sc-in sc-in-s" placeholder="차수" value={form.round} onChange={set("round")} />
-          <input className="sc-in" placeholder="과목 (예: 공통영어2)" value={form.subject} onChange={set("subject")} />
-          {!(form.items && form.items.length) && (
-            <>
-              <input className="sc-in sc-in-s" placeholder="객관식 만점" value={form.objMax} onChange={set("objMax")} />
-              <input className="sc-in sc-in-s" placeholder="서술형 만점" value={form.subjMax} onChange={set("subjMax")} />
-            </>
-          )}
-          <button className="btn sm primary" onClick={save}>{editId ? "수정 저장" : "시험 추가"}</button>
-          {(editId || form.reportId) && <button className="btn sm" onClick={() => { setEditId(null); setForm(EMPTY_EXAM); setRepId(""); }}>취소</button>}
-        </div>
-        {mx && <p className="sc-note">리포트 연결 · 객관식 {form.items.filter((i) => i.kind === "obj").length}문항({mx.obj}점) + 서술형 {form.items.filter((i) => i.kind === "subj").length}문항({mx.subj}점) = {mx.total}점</p>}
-      </div>
-
-      <Chips label="학교" items={schools.map((s) => ({ id: s, label: s }))} value={filter} onChange={setFilter} allLabel="전체" />
-      {list.length > 0 && (
-        <table className="ltable sc-table">
-          <thead><tr><th>시험</th><th>문항</th><th className="num">만점</th><th>리포트 · 등록일</th><th></th></tr></thead>
-          <tbody>
-            {list.map((e) => {
-              const m = examMax(e);
-              return (
-                <tr key={e.id}>
-                  <td><b>{examLabel(e)}</b></td>
-                  <td className="sc-dim">{e.items && e.items.length ? `${e.items.length}문항` : "점수만"}</td>
-                  <td className="num">{m.total}</td>
-                  <td>{e.reportId ? <span className="sc-ok">✔ 등록됨</span> : <span className="sc-dim">없음</span>}{e.createdStr && <span className="sc-dim"> · {e.createdStr}</span>}</td>
-                  <td className="acts">
-                    <button className="btn sm" onClick={() => { setEditId(e.id); setRepId(""); setForm({ ...EMPTY_EXAM, ...e }); }}>수정</button>
-                    <button className="btn sm" onClick={() => remove(e)}>삭제</button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-      {list.length === 0 && <p className="empty">등록된 시험이 없습니다.</p>}
-    </div>
-  );
-}
