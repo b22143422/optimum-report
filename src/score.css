@@ -312,3 +312,11 @@
 .sc-lg::before { content: ""; width: 16px; border-top: 3px solid var(--c); border-radius: 2px; }
 .sc-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
 .sc-modal .sc-table { margin-bottom: 8px; }
+
+/* v2.10.1 과목별 그래프 분리 */
+.sc-charts { margin: 4px 0 10px; }
+.sc-charts.multi { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sc-charts .sc-chart { margin: 0; }
+.sc-chart-title { font-size: 13px; font-weight: 800; margin: 0 0 2px 4px; }
+@media (max-width: 700px) { .sc-charts.multi { grid-template-columns: 1fr; } }
+.sc-charts .sc-chart { overflow: hidden; } .sc-charts .sc-chart svg { width: 100%; min-width: 0; height: auto; display: block; }

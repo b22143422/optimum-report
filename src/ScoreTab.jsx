@@ -789,7 +789,7 @@ function StudentTable({ rows, compact }) {
           return (
             <tr key={exam.id}>
               <td>{exam.year} {exam.semester}학기 {exam.round}차</td>
-              <td><b>{subjOf(exam)}</b></td>
+              <td><b>{subjLabel(exam)}</b></td>
               <td className="num">{sc.obj != null ? `${sc.obj}/${max.obj}` : "–"}</td>
               <td className="num">{sc.subj != null ? `${sc.subj}/${max.subj}` : "–"}</td>
               <td className="num"><b>{fmt(sc.total)}</b></td>
@@ -816,50 +816,55 @@ function WeakTable({ weak, compact }) {
   );
 }
 
-/* 과목별로 선 하나씩. 가로축 = 시험 회차(년-학기-차수) — 같은 회차에 두 과목을 치는 학교(외고) 대응 */
+/* 과목별로 그래프 하나씩. 가로축 = 시험 회차(년-학기-차수) — 같은 회차에 두 과목을 치는 학교(외고) 대응
+   과목명은 로마숫자(Ⅰ/I)·띄어쓰기·대소문자가 달라도 같은 과목으로 묶음 */
 const SUBJ_COLORS = ["#2a5a9e", "#b3372e", "#1f8a4c", "#b26a00", "#6b4fa3"];
-const subjOf = (ex) => String(ex.subject || "과목 미정").replace(/\s+/g, " ").trim();
+const subjLabel = (ex) => String(ex.subject || "과목 미정").normalize("NFKC").replace(/\s+/g, " ").trim();
+const subjOf = (ex) => subjLabel(ex).replace(/\s+/g, "").toUpperCase();   // 묶는 기준(키)
 const termOf = (ex) => `${String(ex.year || "").slice(2)}-${ex.semester || "?"}-${ex.round || "?"}`;
 const subjectsOf = (rows) => [...new Set(rows.map((r) => subjOf(r.exam)))];
+const labelOfKey = (rows, key) => subjLabel(rows.find((r) => subjOf(r.exam) === key).exam);
 
 function TrendChart({ rows }) {
-  const W = 720, H = 210, L = 40, R = 16, T = 20, B = 30;
-  const terms = [...new Set(rows.map((r) => termOf(r.exam)))];
   const subjects = subjectsOf(rows);
+  const terms = [...new Set(rows.map((r) => termOf(r.exam)))];
+  return (
+    <div className={"sc-charts" + (subjects.length > 1 ? " multi" : "")}>
+      {subjects.map((sj, si) => (
+        <OneChart key={sj} title={subjects.length > 1 ? labelOfKey(rows, sj) : ""} color={SUBJ_COLORS[si % SUBJ_COLORS.length]} terms={terms}
+          rows={rows.filter((r) => subjOf(r.exam) === sj)} narrow={subjects.length > 1} />
+      ))}
+    </div>
+  );
+}
+function OneChart({ title, color, terms, rows, narrow }) {
+  const W = narrow ? 400 : 720, H = 200, L = 34, R = 14, T = 22, B = 28;
   const n = terms.length;
-  const x = (i) => (n === 1 ? L + (W - L - R) / 2 : L + 30 + (i * (W - L - R - 60)) / (n - 1));
+  const pad = 34;
+  const x = (i) => (n === 1 ? L + (W - L - R) / 2 : L + pad + (i * (W - L - R - pad * 2)) / (n - 1));
   const y = (v) => T + ((100 - v) * (H - T - B)) / 100;
-  const series = subjects.map((sj, si) => ({
-    sj, color: SUBJ_COLORS[si % SUBJ_COLORS.length],
-    pts: rows.filter((r) => subjOf(r.exam) === sj && r.sc.total != null && !r.sc.subjPending)
-      .map((r) => ({ i: terms.indexOf(termOf(r.exam)), v: (num(r.sc.total) / (r.max.total || 100)) * 100, raw: r.sc.total }))
-  }));
+  const pts = rows.filter((r) => r.sc.total != null && !r.sc.subjPending)
+    .map((r) => ({ i: terms.indexOf(termOf(r.exam)), v: (num(r.sc.total) / (r.max.total || 100)) * 100, raw: r.sc.total }))
+    .sort((a, b) => a.i - b.i);
   return (
     <div className="sc-chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="과목별 점수 추이">
+      {title && <p className="sc-chart-title"><span className="sc-swatch" style={{ background: color }} />{title}</p>}
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={(title || "점수") + " 추이"}>
         {[0, 25, 50, 75, 100].map((g) => (
           <g key={g}>
             <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} className="sc-grid" />
-            <text x={L - 8} y={y(g) + 4} className="sc-axis" textAnchor="end">{g}</text>
+            <text x={L - 6} y={y(g) + 4} className="sc-axis" textAnchor="end">{g}</text>
           </g>
         ))}
-        {terms.map((t, i) => <text key={t} x={x(i)} y={H - B + 18} textAnchor="middle" className="sc-axis">{t}</text>)}
-        {series.map((se, si) => (
-          <g key={se.sj}>
-            <polyline points={se.pts.map((p) => `${x(p.i)},${y(p.v)}`).join(" ")} fill="none" stroke={se.color} strokeWidth="2.4" />
-            {se.pts.map((p) => (
-              <g key={p.i}>
-                <circle cx={x(p.i)} cy={y(p.v)} r="4.5" fill={se.color} />
-                <text x={x(p.i)} y={y(p.v) + (si % 2 ? 17 : -9)} textAnchor="middle" className="sc-val" style={{ fill: se.color }}>{p.raw}</text>
-              </g>
-            ))}
+        {terms.map((t, i) => <text key={t} x={x(i)} y={H - B + 17} textAnchor="middle" className="sc-axis">{t}</text>)}
+        <polyline points={pts.map((p) => `${x(p.i)},${y(p.v)}`).join(" ")} fill="none" stroke={color} strokeWidth="2.4" />
+        {pts.map((p) => (
+          <g key={p.i}>
+            <circle cx={x(p.i)} cy={y(p.v)} r="4.5" fill={color} />
+            <text x={x(p.i)} y={y(p.v) - 9} textAnchor="middle" className="sc-val" style={{ fill: color }}>{p.raw}</text>
           </g>
         ))}
       </svg>
-      <div className="sc-legend">
-        {series.map((se) => <span key={se.sj} className="sc-lg" style={{ "--c": se.color }}>{se.sj}</span>)}
-        <span className="sc-dim">100점 환산 · 가로축 = 년-학기-차수</span>
-      </div>
     </div>
   );
 }
@@ -879,7 +884,7 @@ function SubjectSummary({ rows, compact }) {
           const d = ds.length ? r1(ds.reduce((a, b) => a + b, 0) / ds.length) : null;
           return (
             <tr key={sj}>
-              <td><span className="sc-swatch" style={{ background: SUBJ_COLORS[si % SUBJ_COLORS.length] }} /><b>{sj}</b></td>
+              <td><span className="sc-swatch" style={{ background: SUBJ_COLORS[si % SUBJ_COLORS.length] }} /><b>{labelOfKey(rows, sj)}</b></td>
               <td className="num"><b>{last ? fmt(last.sc.total) : "–"}</b>{last && <span className="sc-dim"> ({termOf(last.exam)})</span>}</td>
               <td className="num">{fmt(av)}<span className="sc-dim"> ({fin.length}회)</span></td>
               <td className={"num " + (d > 0 ? "sc-up" : d < 0 ? "sc-down" : "")}>{d == null ? "–" : (d > 0 ? "+" : "") + d}</td>
