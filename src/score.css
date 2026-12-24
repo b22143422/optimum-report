@@ -320,3 +320,9 @@
 .sc-chart-title { font-size: 13px; font-weight: 800; margin: 0 0 2px 4px; }
 @media (max-width: 700px) { .sc-charts.multi { grid-template-columns: 1fr; } }
 .sc-charts .sc-chart { overflow: hidden; } .sc-charts .sc-chart svg { width: 100%; min-width: 0; height: auto; display: block; }
+
+/* v2.11 시험 메모 */
+.sc-exmemo { display: flex; align-items: flex-start; gap: 8px; max-width: 980px; margin: 0 0 6px; padding: 5px 8px; background: #fffdf5; border: 1px solid #ecdfb8; border-radius: 7px; }
+.sc-exmemo .k { font-size: 12px; font-weight: 800; color: var(--amber); white-space: nowrap; padding-top: 4px; }
+.sc-exmemo textarea { flex: 1; min-width: 0; font: inherit; font-size: 13.5px; line-height: 1.5; padding: 2px 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; resize: none; }
+.sc-exmemo textarea:hover, .sc-exmemo textarea:focus { border-color: var(--line-mid); background: #fff; outline: none; }

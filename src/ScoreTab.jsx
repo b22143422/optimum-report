@@ -158,6 +158,12 @@ export default function ScoreTab({ onReportUpdated }) {
     try { await saveStudent(s.id, { feedback: { [exam.id]: v } }); }
     catch (e) { alert("피드백 저장 실패: " + e.message); }
   };
+  /* 시험별 메모(학교 평균·등급컷 등) — 시험 문서에 저장 */
+  const saveExamMemo = async (memo) => {
+    setExams((arr) => arr.map((x) => (x.id === exam.id ? { ...x, memo } : x)));
+    try { await saveExam(exam.id, { memo }); flash("시험 메모 저장됨"); }
+    catch (e) { alert("메모 저장 실패: " + e.message); }
+  };
   const retire = async (s) => {
     if (!window.confirm(`${s.name} 학생을 퇴원 처리할까요?\n점수 기록은 보존되고, 명단·원내 평균·석차에서만 빠집니다.`)) return;
     await saveStudent(s.id, { retired: true, retiredAt: today() });
@@ -248,6 +254,8 @@ export default function ScoreTab({ onReportUpdated }) {
                     <button className="btn sm sc-ghost" onClick={() => setModal({ kind: "exam", exam })}>시험 수정</button>
                   </div>
                 </div>
+
+                <ExamMemo key={exam.id} value={exam.memo || ""} onSave={saveExamMemo} />
 
                 <div className="sc-seg sc-viewseg">
                   <button className={"sc-seg-btn" + (view === "input" ? " on" : "")} onClick={() => setView("input")}>점수 입력</button>
@@ -422,6 +430,18 @@ function tipsOf(sc, exam) {
 }
 function Tip({ tip, children }) {
   return <span className="sc-tip">{children}<span className="tipbox">{tip}</span></span>;
+}
+
+function ExamMemo({ value, onSave }) {
+  const [v, setV] = useState(value);
+  const lines = Math.min(6, Math.max(1, v.split("\n").length));
+  return (
+    <div className="sc-exmemo">
+      <span className="k">시험 메모</span>
+      <textarea rows={lines} value={v} placeholder="학교 평균 · 등급컷 등 (예: 학교 평균 62.3 / 1등급컷 91 / 2등급컷 80) — 줄바꿈 가능, 칸 밖을 누르면 저장"
+        onChange={(e) => setV(e.target.value)} onBlur={() => { if (v !== value) onSave(v); }} />
+    </div>
+  );
 }
 
 function FeedbackCell({ value, onSave }) {
@@ -822,7 +842,9 @@ const SUBJ_COLORS = ["#2a5a9e", "#b3372e", "#1f8a4c", "#b26a00", "#6b4fa3"];
 const subjLabel = (ex) => String(ex.subject || "과목 미정").normalize("NFKC").replace(/\s+/g, " ").trim();
 const subjOf = (ex) => subjLabel(ex).replace(/\s+/g, "").toUpperCase();   // 묶는 기준(키)
 const termOf = (ex) => `${String(ex.year || "").slice(2)}-${ex.semester || "?"}-${ex.round || "?"}`;
-const subjectsOf = (rows) => [...new Set(rows.map((r) => subjOf(r.exam)))];
+/* 과목별로 나누는 건 "한 회차에 시험을 2개 이상 치는" 학생만 (예: 김해외고). 그 외엔 과목명이 달라도 한 줄기로 봄 */
+const isMultiSubject = (rows) => { const c = {}; return rows.some((r) => (c[termOf(r.exam)] = (c[termOf(r.exam)] || 0) + 1) > 1); };
+const subjectsOf = (rows) => (isMultiSubject(rows) ? [...new Set(rows.map((r) => subjOf(r.exam)))] : ["*"]);
 const labelOfKey = (rows, key) => subjLabel(rows.find((r) => subjOf(r.exam) === key).exam);
 
 function TrendChart({ rows }) {
@@ -832,7 +854,7 @@ function TrendChart({ rows }) {
     <div className={"sc-charts" + (subjects.length > 1 ? " multi" : "")}>
       {subjects.map((sj, si) => (
         <OneChart key={sj} title={subjects.length > 1 ? labelOfKey(rows, sj) : ""} color={SUBJ_COLORS[si % SUBJ_COLORS.length]} terms={terms}
-          rows={rows.filter((r) => subjOf(r.exam) === sj)} narrow={subjects.length > 1} />
+          rows={rows.filter((r) => sj === "*" || subjOf(r.exam) === sj)} narrow={subjects.length > 1} />
       ))}
     </div>
   );
