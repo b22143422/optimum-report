@@ -7,7 +7,7 @@ import {
   listExams, saveExam, deleteExam, listAllScores, saveScore, deleteScore,
   applyStatsToReport
 } from "./scoreDb.js";
-import { buildScore, examStats, examMax, examLabel, rankOf, num, r1, objModeOf, subjModeOf } from "./calc.js";
+import { buildScore, examStats, examMax, examLabel, rankOf, num, r1, objModeOf, subjModeOf, subjWrongOf, subjLostOf, hasSubjItems } from "./calc.js";
 
 const fmt = (x) => (x == null || x === "" ? "–" : String(x));
 const today = () => new Date().toISOString().slice(0, 10).replace(/-/g, ".");
@@ -371,26 +371,27 @@ export default function ScoreTab({ onReportUpdated }) {
 /* 학생별 정오표 — 문항별로 입력한 학생만. 객관식 틀림 ✕, 서술형은 감점 점수 */
 function OxMatrix({ exam, roster, byStudent, onPick }) {
   const items = exam.items || [];
-  const rows = roster.map((s) => ({ s, sc: byStudent[s.id] })).filter((r) => r.sc && r.sc.mode !== "total" && (objModeOf(r.sc) === "items" || subjModeOf(r.sc) === "items"));
+  const rows = roster.map((s) => ({ s, sc: byStudent[s.id] })).filter((r) => r.sc && r.sc.mode !== "total" && (objModeOf(r.sc) === "items" || hasSubjItems(r.sc)));
   if (!rows.length) return null;
   return (
     <>
-      <p className="sc-label sc-ox-title">학생별 정오표 <span className="sc-dim">✕ 틀림 · 서술형은 감점 · 이름을 누르면 수정</span></p>
+      <p className="sc-label sc-ox-title">학생별 정오표 <span className="sc-dim">✕ 틀림 · 서술형은 감점(모르면 ✕) · 점 찍힌 칸은 메모(커서 올리면 보임)</span></p>
       <div className="sc-ox-wrap">
         <table className="sc-tbl sc-ox">
           <thead><tr><th>학생</th>{items.map((it) => <th key={it.key} className={it.kind === "subj" ? "sj" : ""}>{it.key}</th>)}</tr></thead>
           <tbody>
             {rows.map(({ s, sc }) => {
-              const oi = objModeOf(sc) === "items", si = subjModeOf(sc) === "items";
+              const oi = objModeOf(sc) === "items", si = hasSubjItems(sc);
+              const wk = si ? subjWrongOf(sc, exam) : [];
               return (
                 <tr key={s.id}>
                   <td><button className="sc-name" onClick={() => onPick(s.id)}>{s.name}</button></td>
                   {items.map((it) => {
                     if (it.kind === "obj") return <td key={it.key} className={oi && (sc.objWrong || []).includes(it.key) ? "x" : ""}>{oi ? ((sc.objWrong || []).includes(it.key) ? "✕" : "") : "·"}</td>;
                     if (!si) return <td key={it.key} className="sj">·</td>;
-                    const e = sc.subjEarned && sc.subjEarned[it.key] != null ? num(sc.subjEarned[it.key]) : num(it.pts);
-                    const d = r1(num(it.pts) - e);
-                    return <td key={it.key} className={"sj" + (d > 0 ? " m" : "")}>{d > 0 ? "-" + d : ""}</td>;
+                    const d = subjLostOf(sc, it, wk);
+                    const memo = (sc.subjMemo || {})[it.key];
+                    return <td key={it.key} title={memo || undefined} className={"sj" + (d !== 0 ? " m" : "") + (memo ? " memo" : "")}>{d == null ? "✕" : d > 0 ? "-" + d : ""}</td>;
                   })}
                 </tr>
               );
@@ -407,14 +408,16 @@ function tipsOf(sc, exam) {
   if (sc.mode === "total") { const t = "총점만 입력 (오답 정보 없음)"; return { obj: t, subj: t }; }
   let obj = "점수만 입력 (오답 정보 없음)", subj = "점수만 입력 (오답 정보 없음)";
   if (objModeOf(sc) === "items") { const w = sc.objWrong || []; obj = w.length ? "틀린 문항: " + w.join(", ") : "전부 정답"; }
-  if (sc.subjPending) subj = "채점 전 (보류)";
-  else if (subjModeOf(sc) === "items") {
-    const lost = (exam.items || []).filter((it) => it.kind === "subj").map((it) => {
-      const e = sc.subjEarned && sc.subjEarned[it.key] != null ? num(sc.subjEarned[it.key]) : num(it.pts);
-      return { key: it.key, d: r1(num(it.pts) - e) };
-    }).filter((x) => x.d > 0);
-    subj = lost.length ? "감점: " + lost.map((x) => `${x.key} -${x.d}`).join(", ") : "전부 만점";
-  }
+  if (hasSubjItems(sc)) {
+    const wk = subjWrongOf(sc, exam), memo = sc.subjMemo || {};
+    const parts = (exam.items || []).filter((it) => it.kind === "subj" && (wk.includes(it.key) || memo[it.key])).map((it) => {
+      const d = subjLostOf(sc, it, wk);
+      return it.key + (d == null ? " 틀림(감점 모름)" : d > 0 ? " -" + d : "") + (memo[it.key] ? " : " + memo[it.key] : "");
+    });
+    subj = (wk.length ? "" : "전부 만점\n") + parts.join("\n");
+    subj = subj.trim() || "전부 만점";
+    if (sc.subjPending) subj += "\n(서술형 점수 모름 · 보류)";
+  } else if (sc.subjPending) subj = "채점 전 (보류)";
   return { obj, subj };
 }
 function Tip({ tip, children }) {
@@ -464,7 +467,7 @@ function StudentPopup({ student, exams, byExam, onClose, onPrint, onEdit, onReti
     out.sort((a, b) =>
       (Number(a.exam.year) || 0) - (Number(b.exam.year) || 0) ||
       (Number(a.exam.semester) || 0) - (Number(b.exam.semester) || 0) ||
-      (Number(a.exam.round) || 0) - (Number(b.exam.round) || 0));
+      (Number(a.exam.round) || 0) - (Number(b.exam.round) || 0) || ko(subjOf(a.exam), subjOf(b.exam)));
     return out;
   }, [student.id, exams, byExam]);
   const weak = useMemo(() => weakTypes(rows), [rows]);
@@ -483,12 +486,14 @@ function StudentPopup({ student, exams, byExam, onClose, onPrint, onEdit, onReti
       {rows.length === 0 && <p className="sc-blank">{student.name} 학생의 점수 기록이 없습니다.</p>}
       {rows.length > 0 && (
         <>
+          {subjectsOf(rows).length > 1 ? <SubjectSummary rows={rows} /> : (
           <div className="sc-stats four">
             <Stat k="최근 시험" v={last ? fmt(last.sc.total) : "–"} />
             <Stat k={`평균 (${fin.length}회)`} v={fmt(avgMe)} />
             <Stat k="원내 평균 대비" v={avgDiff == null ? "–" : (avgDiff > 0 ? "+" : "") + avgDiff} />
             <Stat k="최근 원내 석차" v={last ? `${last.rank} / ${last.n}` : "–"} />
           </div>
+          )}
           <TrendChart rows={rows} />
           <StudentTable rows={rows} />
           {weak.length > 0 && <WeakTable weak={weak} />}
@@ -591,9 +596,12 @@ function ScoreEditor({ exam, student, existing, onSaved, onCancel }) {
   const ex = existing || {};
   const [isTotal, setIsTotal] = useState(ex.mode === "total");
   const [objMode, setObjMode] = useState(existing ? (objModeOf(ex) === "score" ? "score" : "items") : hasItems ? "items" : "score");
-  const [subjMode, setSubjMode] = useState(existing ? (["pending", "score", "items"].includes(subjModeOf(ex)) ? subjModeOf(ex) : "items") : hasItems ? "items" : "score");
+  const [subjMode, setSubjMode] = useState(existing ? (hasSubjItems(ex) ? "items" : ["pending", "score", "items"].includes(subjModeOf(ex)) ? subjModeOf(ex) : "items") : hasItems ? "items" : "score");
+  const wrong0 = existing && hasSubjItems(ex) ? subjWrongOf(ex, exam) : [];
+  const [subjWrong, setSubjWrong] = useState(wrong0);
+  const [subjMemo, setSubjMemo] = useState(ex.subjMemo ? { ...ex.subjMemo } : {});
   const [objWrong, setObjWrong] = useState(ex.objWrong || []);
-  const [subjEarned, setSubjEarned] = useState(ex.subjEarned ? { ...ex.subjEarned } : {});
+  const [subjEarned, setSubjEarned] = useState(() => Object.fromEntries(Object.entries(ex.subjEarned || {}).filter(([k]) => wrong0.includes(k))));
   const [obj, setObj] = useState(ex.obj != null ? ex.obj : "");
   const [subj, setSubj] = useState(ex.subj != null && !ex.subjPending ? ex.subj : "");
   const [total, setTotal] = useState(ex.total != null ? ex.total : "");
@@ -601,10 +609,15 @@ function ScoreEditor({ exam, student, existing, onSaved, onCancel }) {
 
   const objItems = (exam.items || []).filter((i) => i.kind === "obj");
   const subjItems = (exam.items || []).filter((i) => i.kind === "subj");
-  const preview = buildScore(exam, isTotal ? "total" : "mixed", { objMode, subjMode, objWrong, subjEarned, obj, subj, total });
+  const preview = buildScore(exam, isTotal ? "total" : "mixed", { objMode, subjMode, objWrong, subjEarned, subjWrong, subjMemo, obj, subj, total });
 
   const toggle = (k) => setObjWrong((w) => (w.includes(k) ? w.filter((x) => x !== k) : [...w, k]));
   const setEarn = (k, v) => setSubjEarned((m) => ({ ...m, [k]: v }));
+  const toggleSubj = (k) => {
+    if (subjWrong.includes(k)) { setSubjWrong((w) => w.filter((x) => x !== k)); setEarn(k, ""); }
+    else setSubjWrong((w) => [...w, k]);
+  };
+  const unknownLost = subjMode === "items" && subjWrong.some((k) => subjEarned[k] == null || subjEarned[k] === "");
 
   const save = async () => {
     if (isTotal && total === "") { alert("총점을 입력하세요."); return; }
@@ -663,22 +676,28 @@ function ScoreEditor({ exam, student, existing, onSaved, onCancel }) {
             </div>
             {subjMode === "items" && (
               <>
-                <p className="sc-hint">받은 점수 (비워두면 만점)</p>
-                <div className="sc-subj">
+                <p className="sc-hint">틀린 문항을 누르세요 · 받은 점수는 알 때만 (모르면 비워둠) · 메모는 자유</p>
+                <div className="sc-subj2">
                   {subjItems.map((it) => {
-                    const v = subjEarned[it.key];
-                    const full = v == null || v === "" || num(v) >= num(it.pts);
+                    const w = subjWrong.includes(it.key);
                     return (
-                      <div key={it.key} className={"sc-subj-row" + (full ? "" : " wrong")}>
-                        <span className="sc-q-no">{it.key}</span>
-                        <input type="number" step="0.1" min="0" max={it.pts} value={v ?? ""} placeholder={String(it.pts)} onChange={(e) => setEarn(it.key, e.target.value)} />
-                        <span className="sc-dim">/ {it.pts}</span>
-                        <button className="btn sm" onClick={() => setEarn(it.key, 0)}>0</button>
-                        <button className="btn sm" onClick={() => setEarn(it.key, "")}>만점</button>
+                      <div key={it.key} className={"sc-s2" + (w ? " wrong" : "")}>
+                        <button className="sc-s2-key" onClick={() => toggleSubj(it.key)} title={`${it.type} · ${it.pts}점`}><b>{it.key}</b><small>{it.pts}점</small></button>
+                        <span className="sc-s2-earn">
+                          <input type="number" step="0.1" min="0" max={it.pts} disabled={!w} value={w ? (subjEarned[it.key] ?? "") : ""} placeholder={w ? "모름" : "만점"} onChange={(e) => setEarn(it.key, e.target.value)} />
+                          <span className="sc-dim">/ {it.pts}</span>
+                        </span>
+                        <input className="sc-s2-memo" placeholder="메모 (예: 시제 실수, 철자)" value={subjMemo[it.key] || ""} onChange={(e) => setSubjMemo((m) => ({ ...m, [it.key]: e.target.value }))} />
                       </div>
                     );
                   })}
                 </div>
+                {unknownLost && (
+                  <div className="panel-row sc-s2-total">
+                    <label className="sc-field">서술형 점수 <input type="number" step="0.1" value={subj} onChange={(e) => setSubj(e.target.value)} /></label>
+                    <span className="sc-dim">감점을 모르는 문항이 있어 합계를 직접 입력 · 이것도 모르면 비워두세요 (보류로 저장, 체크·메모는 남음)</span>
+                  </div>
+                )}
               </>
             )}
             {subjMode === "score" && (
@@ -701,8 +720,8 @@ function ScoreEditor({ exam, student, existing, onSaved, onCancel }) {
 
       <div className="panel-row sc-editor-foot">
         <span className="sc-sum">
-          {!isTotal && <>객관식 <b>{preview.obj}</b> · 서술형 <b>{subjMode === "pending" ? "보류" : preview.subj}</b> · </>}
-          {!isTotal && subjMode === "pending" ? "객관식 합계" : "총점"} <b className="sc-total">{preview.total}</b>
+          {!isTotal && <>객관식 <b>{preview.obj}</b> · 서술형 <b>{preview.subjPending ? "보류" : preview.subj}</b> · </>}
+          {!isTotal && preview.subjPending ? "객관식 합계" : "총점"} <b className="sc-total">{preview.total}</b>
         </span>
         <span className="spacer" />
         {existing && <button className="btn sm" onClick={remove}>삭제</button>}
@@ -750,7 +769,7 @@ function weakTypes(rows) {
       const t = (it.type || "기타").trim();
       if (!m[t]) m[t] = { type: t, wrong: 0, total: 0 };
       m[t].total++;
-      const wrong = it.kind === "obj" ? (sc.objWrong || []).includes(it.key) : num((sc.subjEarned || {})[it.key] ?? it.pts) < num(it.pts);
+      const wrong = it.kind === "obj" ? (sc.objWrong || []).includes(it.key) : subjWrongOf(sc, exam).includes(it.key);
       if (wrong) m[t].wrong++;
     });
   });
@@ -762,14 +781,15 @@ function StudentTable({ rows, compact }) {
   return (
     <table className={"ltable sc-table" + (compact ? " sc-compact" : "")}>
       <thead>
-        <tr><th>시험</th><th className="num">객관식</th><th className="num">서술형</th><th className="num">총점</th><th className="num">원내 평균</th><th className="num">차이</th><th className="num">원내 석차</th></tr>
+        <tr><th>회차</th><th>과목</th><th className="num">객관식</th><th className="num">서술형</th><th className="num">총점</th><th className="num">원내 평균</th><th className="num">차이</th><th className="num">원내 석차</th></tr>
       </thead>
       <tbody>
         {rows.map(({ exam, sc, st, rank, n, max }) => {
           const diff = st.avg != null && sc.total != null ? r1(num(sc.total) - st.avg) : null;
           return (
             <tr key={exam.id}>
-              <td>{examLabel(exam)}</td>
+              <td>{exam.year} {exam.semester}학기 {exam.round}차</td>
+              <td><b>{subjOf(exam)}</b></td>
               <td className="num">{sc.obj != null ? `${sc.obj}/${max.obj}` : "–"}</td>
               <td className="num">{sc.subj != null ? `${sc.subj}/${max.subj}` : "–"}</td>
               <td className="num"><b>{fmt(sc.total)}</b></td>
@@ -796,41 +816,79 @@ function WeakTable({ weak, compact }) {
   );
 }
 
+/* 과목별로 선 하나씩. 가로축 = 시험 회차(년-학기-차수) — 같은 회차에 두 과목을 치는 학교(외고) 대응 */
+const SUBJ_COLORS = ["#2a5a9e", "#b3372e", "#1f8a4c", "#b26a00", "#6b4fa3"];
+const subjOf = (ex) => String(ex.subject || "과목 미정").replace(/\s+/g, " ").trim();
+const termOf = (ex) => `${String(ex.year || "").slice(2)}-${ex.semester || "?"}-${ex.round || "?"}`;
+const subjectsOf = (rows) => [...new Set(rows.map((r) => subjOf(r.exam)))];
+
 function TrendChart({ rows }) {
-  const W = 720, H = 210, L = 40, R = 16, T = 16, B = 46;
-  const pts = rows.map((r) => ({
-    me: r.sc.total != null ? (num(r.sc.total) / (r.max.total || 100)) * 100 : null,
-    avg: r.st.avg != null ? (r.st.avg / (r.max.total || 100)) * 100 : null,
-    label: `${String(r.exam.year).slice(2)}-${r.exam.semester}-${r.exam.round}`,
-    sub: r.exam.subject || ""
-  }));
-  const n = pts.length;
-  const x = (i) => (n === 1 ? L + (W - L - R) / 2 : L + (i * (W - L - R)) / (n - 1));
+  const W = 720, H = 210, L = 40, R = 16, T = 20, B = 30;
+  const terms = [...new Set(rows.map((r) => termOf(r.exam)))];
+  const subjects = subjectsOf(rows);
+  const n = terms.length;
+  const x = (i) => (n === 1 ? L + (W - L - R) / 2 : L + 30 + (i * (W - L - R - 60)) / (n - 1));
   const y = (v) => T + ((100 - v) * (H - T - B)) / 100;
-  const line = (key) => pts.map((p, i) => (p[key] == null ? null : `${x(i)},${y(p[key])}`)).filter(Boolean).join(" ");
+  const series = subjects.map((sj, si) => ({
+    sj, color: SUBJ_COLORS[si % SUBJ_COLORS.length],
+    pts: rows.filter((r) => subjOf(r.exam) === sj && r.sc.total != null && !r.sc.subjPending)
+      .map((r) => ({ i: terms.indexOf(termOf(r.exam)), v: (num(r.sc.total) / (r.max.total || 100)) * 100, raw: r.sc.total }))
+  }));
   return (
     <div className="sc-chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="시험별 점수 추이">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="과목별 점수 추이">
         {[0, 25, 50, 75, 100].map((g) => (
           <g key={g}>
-            <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} className="sc-tbl" />
+            <line x1={L} x2={W - R} y1={y(g)} y2={y(g)} className="sc-grid" />
             <text x={L - 8} y={y(g) + 4} className="sc-axis" textAnchor="end">{g}</text>
           </g>
         ))}
-        <polyline points={line("avg")} className="sc-line-avg" fill="none" />
-        <polyline points={line("me")} className="sc-line-me" fill="none" />
-        {pts.map((p, i) => (
-          <g key={i}>
-            {p.avg != null && <circle cx={x(i)} cy={y(p.avg)} r="3" className="sc-dot-avg" />}
-            {p.me != null && <circle cx={x(i)} cy={y(p.me)} r="4.5" className="sc-dot-me" />}
-            {p.me != null && <text x={x(i)} y={y(p.me) - 9} textAnchor="middle" className="sc-val">{r1(p.me)}</text>}
-            <text x={x(i)} y={H - B + 18} textAnchor="middle" className="sc-axis">{p.label}</text>
-            <text x={x(i)} y={H - B + 32} textAnchor="middle" className="sc-axis sc-axis-sub">{p.sub}</text>
+        {terms.map((t, i) => <text key={t} x={x(i)} y={H - B + 18} textAnchor="middle" className="sc-axis">{t}</text>)}
+        {series.map((se, si) => (
+          <g key={se.sj}>
+            <polyline points={se.pts.map((p) => `${x(p.i)},${y(p.v)}`).join(" ")} fill="none" stroke={se.color} strokeWidth="2.4" />
+            {se.pts.map((p) => (
+              <g key={p.i}>
+                <circle cx={x(p.i)} cy={y(p.v)} r="4.5" fill={se.color} />
+                <text x={x(p.i)} y={y(p.v) + (si % 2 ? 17 : -9)} textAnchor="middle" className="sc-val" style={{ fill: se.color }}>{p.raw}</text>
+              </g>
+            ))}
           </g>
         ))}
       </svg>
-      <div className="sc-legend"><span className="sc-lg-me">학생 점수</span><span className="sc-lg-avg">원내 평균</span><span className="sc-dim">100점 환산</span></div>
+      <div className="sc-legend">
+        {series.map((se) => <span key={se.sj} className="sc-lg" style={{ "--c": se.color }}>{se.sj}</span>)}
+        <span className="sc-dim">100점 환산 · 가로축 = 년-학기-차수</span>
+      </div>
     </div>
+  );
+}
+
+/* 과목별 요약 (과목이 2개 이상일 때 4칸 요약 대신) */
+function SubjectSummary({ rows, compact }) {
+  const subjects = subjectsOf(rows);
+  return (
+    <table className={"ltable sc-table" + (compact ? " sc-compact" : "")}>
+      <thead><tr><th>과목</th><th className="num">최근 시험</th><th className="num">평균</th><th className="num">원내 평균 대비</th><th className="num">최근 원내 석차</th></tr></thead>
+      <tbody>
+        {subjects.map((sj, si) => {
+          const fin = rows.filter((r) => subjOf(r.exam) === sj && !r.sc.subjPending && r.sc.total != null);
+          const last = fin[fin.length - 1];
+          const av = fin.length ? r1(fin.reduce((a, r) => a + num(r.sc.total), 0) / fin.length) : null;
+          const ds = fin.filter((r) => r.st.avg != null).map((r) => num(r.sc.total) - r.st.avg);
+          const d = ds.length ? r1(ds.reduce((a, b) => a + b, 0) / ds.length) : null;
+          return (
+            <tr key={sj}>
+              <td><span className="sc-swatch" style={{ background: SUBJ_COLORS[si % SUBJ_COLORS.length] }} /><b>{sj}</b></td>
+              <td className="num"><b>{last ? fmt(last.sc.total) : "–"}</b>{last && <span className="sc-dim"> ({termOf(last.exam)})</span>}</td>
+              <td className="num">{fmt(av)}<span className="sc-dim"> ({fin.length}회)</span></td>
+              <td className={"num " + (d > 0 ? "sc-up" : d < 0 ? "sc-down" : "")}>{d == null ? "–" : (d > 0 ? "+" : "") + d}</td>
+              <td className="num">{last ? `${last.rank} / ${last.n}` : "–"}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
@@ -901,7 +959,8 @@ function StudentPrint({ student, rows, weak }) {
   return (
     <div className="page sc-print">
       <PrintHead title={`${student.name} 학생 내신 성적 지표`} sub={`${student.school} ${student.grade}학년 · 옵티멈N스터디 · ${today()}`} />
-      <p className="sc-label">시험별 점수 추이</p>
+      {subjectsOf(rows).length > 1 && <SubjectSummary rows={rows} compact />}
+      <p className="sc-label">과목별 점수 추이</p>
       <TrendChart rows={rows} />
       <p className="sc-label">시험별 상세</p>
       <StudentTable rows={rows} compact />
