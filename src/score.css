@@ -326,3 +326,24 @@
 .sc-exmemo .k { font-size: 12px; font-weight: 800; color: var(--amber); white-space: nowrap; padding-top: 4px; }
 .sc-exmemo textarea { flex: 1; min-width: 0; font: inherit; font-size: 13.5px; line-height: 1.5; padding: 2px 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; resize: none; }
 .sc-exmemo textarea:hover, .sc-exmemo textarea:focus { border-color: var(--line-mid); background: #fff; outline: none; }
+
+/* v2.13 최종 등급 · 성적표 파일 · 원내 석차 · 많이 틀린 유형 */
+.sc-card { max-width: 1160px; }
+.sc-exmemo { max-width: 1160px; }
+.sc-tbl th.lv, .sc-tbl td.lv { width: 70px; text-align: center; }
+.sc-lv { width: 46px; font: inherit; font-size: 13.5px; font-weight: 700; text-align: center; padding: 3px 2px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+.sc-lv:focus { border-color: var(--ink); outline: none; }
+.sc-tbl td.pf { width: 104px; white-space: nowrap; }
+.sc-pf { display: inline-flex; align-items: center; gap: 3px; }
+.sc-pf-view, .sc-pf-add { font: inherit; font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 5px; cursor: pointer; }
+.sc-pf-view { border: 1px solid var(--green); color: var(--green); background: #e9f6ee; }
+.sc-pf-add { border: 1px dashed var(--line-mid); color: var(--ink-faint); background: #fff; display: inline-block; }
+.sc-pf-add:hover { border-color: var(--ink); color: var(--ink); }
+.sc-pf-x { font: inherit; font-size: 11px; border: 0; background: transparent; color: var(--ink-faint); cursor: pointer; padding: 2px 3px; }
+.sc-pf-x:hover { color: var(--red); }
+.sc-rank { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 10px; margin-bottom: 12px; }
+.sc-rank-i { display: flex; align-items: baseline; gap: 8px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 13.5px; }
+.sc-rank-i .r { width: 20px; font-weight: 800; color: var(--ink-faint); text-align: right; }
+.sc-rank-i .t { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sc-rank-i .d { width: 44px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
+.sc-weak { margin: 2px 0 6px; padding-left: 24px; font-size: 13.5px; line-height: 1.7; columns: 2; column-gap: 28px; }

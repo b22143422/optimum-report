@@ -5,7 +5,7 @@ import "./score.css";
 import {
   listStudents, saveStudent, addStudentsBulk, deleteStudent,
   listExams, saveExam, deleteExam, listAllScores, saveScore, deleteScore,
-  applyStatsToReport
+  applyStatsToReport, saveProof, getProof, deleteProof
 } from "./scoreDb.js";
 import { buildScore, examStats, examMax, examLabel, rankOf, num, r1, objModeOf, subjModeOf, subjWrongOf, subjLostOf, hasSubjItems } from "./calc.js";
 
@@ -132,7 +132,10 @@ export default function ScoreTab({ onReportUpdated }) {
   /* ── 선택한 시험 ── */
   const exScores = exam ? (byExam[exam.id] || []) : [];
   const byStudent = Object.fromEntries(exScores.map((s) => [s.studentId, s]));
-  const roster = exam ? (showAll ? active : rosterOf(exam.school, exam.grade)) : [];
+  /* 점수 높은 순 → 보류 → 미입력(이름순) */
+  const rosterRaw = exam ? (showAll ? active : rosterOf(exam.school, exam.grade)) : [];
+  const ordKey = (s) => { const sc = byStudent[s.id]; return !sc ? 2 : sc.subjPending ? 1 : 0; };
+  const roster = [...rosterRaw].sort((a, b) => ordKey(a) - ordKey(b) || (ordKey(a) < 2 ? num(byStudent[b.id].total) - num(byStudent[a.id].total) : 0) || ko(a.name, b.name));
   const max = exam ? examMax(exam) : null;
   const done = exam ? roster.filter((s) => byStudent[s.id] && !byStudent[s.id].subjPending).length : 0;
   const pend = exam ? roster.filter((s) => byStudent[s.id] && byStudent[s.id].subjPending).length : 0;
@@ -153,10 +156,39 @@ export default function ScoreTab({ onReportUpdated }) {
   const printExam = () => setPrint({ kind: "exam", exam, st, scores: exScores.map((x) => ({ ...x, _name: (active.find((u) => u.id === x.studentId) || {}).name || "" })) });
 
   /* 학부모 피드백 여부·메모 — 학생 문서에 시험별로 저장 (점수 입력 전에도 체크 가능) */
-  const saveFeedback = async (s, v) => {
+  const saveFeedback = async (s, patch) => {
+    const v = { ...((s.feedback || {})[exam.id] || {}), ...patch };
     setStudents((arr) => arr.map((x) => (x.id === s.id ? { ...x, feedback: { ...(x.feedback || {}), [exam.id]: v } } : x)));
     try { await saveStudent(s.id, { feedback: { [exam.id]: v } }); }
-    catch (e) { alert("피드백 저장 실패: " + e.message); }
+    catch (e) { alert("저장 실패: " + e.message); }
+  };
+  /* 성적표 증빙 파일 */
+  const uploadProof = async (s, file) => {
+    if (!file) return;
+    try {
+      flash("올리는 중…");
+      const { data, type } = await fileToDataUrl(file);
+      await saveProof(exam.id, s.id, { name: file.name, type, data });
+      await saveFeedback(s, { file: { name: file.name, at: today() } });
+      flash(`${s.name} 성적표 저장됨`);
+    } catch (e) {
+      alert("성적표 업로드 실패: " + e.message + (/permission/i.test(e.message) ? "\n\nFirebase 규칙에 proofs 항목이 아직 없습니다. 받은 firestore.rules 내용으로 규칙을 다시 게시하세요." : ""));
+    }
+  };
+  const viewProof = async (s) => {
+    const w = window.open("", "_blank");
+    try {
+      const p = await getProof(exam.id, s.id);
+      if (!p) { if (w) w.close(); alert("파일을 찾을 수 없습니다."); return; }
+      const blob = await (await fetch(p.data)).blob();
+      const url = URL.createObjectURL(blob);
+      if (w) w.location.href = url; else window.location.href = url;
+    } catch (e) { if (w) w.close(); alert("열기 실패: " + e.message); }
+  };
+  const removeProof = async (s) => {
+    if (!window.confirm(`${s.name} 학생의 성적표 파일을 삭제할까요?`)) return;
+    try { await deleteProof(exam.id, s.id); await saveFeedback(s, { file: null }); }
+    catch (e) { alert("삭제 실패: " + e.message); }
   };
   /* 시험별 메모(학교 평균·등급컷 등) — 시험 문서에 저장 */
   const saveExamMemo = async (memo) => {
@@ -265,7 +297,7 @@ export default function ScoreTab({ onReportUpdated }) {
                 {view === "input" && (
                   <section className="sc-card">
                     <div className="sc-toolbar">
-                      <span className="sc-dim">점수에 커서를 올리면 틀린 문항 · 🔍 학생 지표 · 수정은 버튼으로만</span>
+                      <span className="sc-dim">점수 높은 순 · 점수에 커서를 올리면 틀린 문항 · 🔍 학생 지표</span>
                       <span className="spacer" />
                       <label className="sc-check"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> 다른 학교·학년도 보기</label>
                     </div>
@@ -273,7 +305,7 @@ export default function ScoreTab({ onReportUpdated }) {
                     {roster.length > 0 && (
                       <table className="sc-tbl">
                         <thead>
-                          <tr><th>학생</th><th className="ck">완료</th><th className="num">객관식 <span className="sc-dim">/{max.obj}</span></th><th className="num">서술형 <span className="sc-dim">/{max.subj}</span></th><th className="num">총점</th><th></th><th>학부모 피드백 <span className="sc-dim">체크 · 메모</span></th></tr>
+                          <tr><th>학생</th><th className="ck">완료</th><th className="num">객관식 <span className="sc-dim">/{max.obj}</span></th><th className="num">서술형 <span className="sc-dim">/{max.subj}</span></th><th className="num">총점</th><th className="lv">최종 등급</th><th></th><th>학부모 피드백 <span className="sc-dim">체크 · 메모</span></th><th>성적표</th></tr>
                         </thead>
                         <tbody>
                           {roster.map((s) => {
@@ -286,8 +318,10 @@ export default function ScoreTab({ onReportUpdated }) {
                                 <td className="num">{sc && <Tip tip={t.obj}>{sc.mode === "total" ? <span className="sc-dim">–</span> : fmt(sc.obj)}</Tip>}</td>
                                 <td className="num">{sc && <Tip tip={t.subj}>{sc.mode === "total" ? <span className="sc-dim">–</span> : sc.subjPending ? <span className="sc-dim">보류</span> : fmt(sc.subj)}</Tip>}</td>
                                 <td className="num tot">{sc && <Tip tip={t.obj === t.subj ? t.obj : "객관식 — " + t.obj + "\n서술형 — " + t.subj}><b>{fmt(sc.total)}</b></Tip>}</td>
+                                <td className="lv"><LevelCell key={exam.id + s.id} value={((s.feedback || {})[exam.id] || {}).level || ""} onSave={(level) => saveFeedback(s, { level })} /></td>
                                 <td className="acts"><button className={"btn sm" + (sc && !sc.subjPending ? "" : " primary")} onClick={() => setEditId(s.id)}>{sc ? (sc.subjPending ? "서술형 입력" : "수정") : "입력"}</button></td>
                                 <td className="fb"><FeedbackCell key={exam.id + s.id} value={(s.feedback || {})[exam.id]} onSave={(v) => saveFeedback(s, v)} /></td>
+                                <td className="pf"><ProofCell file={((s.feedback || {})[exam.id] || {}).file} onUpload={(f) => uploadProof(s, f)} onView={() => viewProof(s)} onRemove={() => removeProof(s)} /></td>
                               </tr>
                             );
                           })}
@@ -307,6 +341,7 @@ export default function ScoreTab({ onReportUpdated }) {
                       <Stat k="최고" v={fmt(st.max)} />
                       <Stat k="최저" v={fmt(st.min)} />
                     </div>
+                    <RankTable roster={roster} byStudent={byStudent} avg={st.avg} />
                     {!(exam.items && exam.items.length) && <p className="sc-blank">리포트와 연결되지 않은 시험이라 문항별 오답률은 없습니다.</p>}
                     {exam.items && exam.items.length > 0 && (
                       <>
@@ -459,6 +494,72 @@ function FeedbackCell({ value, onSave }) {
   );
 }
 
+/* 원내 석차 (오답률 탭) */
+function RankTable({ roster, byStudent, avg }) {
+  const done = roster.map((s) => ({ s, sc: byStudent[s.id] })).filter((r) => r.sc && !r.sc.subjPending && r.sc.total != null);
+  if (!done.length) return null;
+  const all = done.map((r) => r.sc);
+  return (
+    <>
+      <p className="sc-label sc-ox-title">원내 석차 <span className="sc-dim">원내 평균 {fmt(avg)} · {done.length}명</span></p>
+      <div className="sc-rank">
+        {done.map(({ s, sc }) => {
+          const d = avg != null ? r1(num(sc.total) - avg) : null;
+          return (
+            <div key={s.id} className="sc-rank-i">
+              <span className="r">{rankOf(sc.total, all)}</span><b>{s.name}</b><span className="t">{fmt(sc.total)}</span>
+              <span className={"d " + (d > 0 ? "sc-up" : d < 0 ? "sc-down" : "")}>{d == null ? "" : (d > 0 ? "+" : "") + d}</span>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+function LevelCell({ value, onSave }) {
+  const [v, setV] = useState(value);
+  return <input className="sc-lv" value={v} placeholder="–" maxLength={6} onChange={(e) => setV(e.target.value)}
+    onBlur={() => { if (v.trim() !== value) onSave(v.trim()); }} onKeyDown={(e) => { if (e.key === "Enter") e.target.blur(); }} />;
+}
+function ProofCell({ file, onUpload, onView, onRemove }) {
+  if (file) return (
+    <span className="sc-pf">
+      <button className="sc-pf-view" title={`${file.name} · ${file.at || ""} 업로드`} onClick={onView}>📎 보기</button>
+      <button className="sc-pf-x" title="파일 삭제" onClick={onRemove}>✕</button>
+    </span>
+  );
+  return (
+    <label className="sc-pf-add" title="성적표 사진(png·jpg) 또는 PDF">
+      ＋ 업로드
+      <input type="file" accept="image/*,application/pdf" hidden onChange={(e) => { const f = e.target.files[0]; e.target.value = ""; onUpload(f); }} />
+    </label>
+  );
+}
+/* 파일 → dataURL. 사진은 자동으로 줄여서(긴 변 1800px, JPEG) 저장, PDF는 원본 그대로(용량 제한) */
+const PROOF_MAX = 1000000;
+async function fileToDataUrl(file) {
+  const read = () => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error("파일을 읽지 못했습니다.")); r.readAsDataURL(file); });
+  if (file.type === "application/pdf") {
+    const data = await read();
+    if (data.length > PROOF_MAX) throw new Error("PDF가 너무 큽니다 (약 700KB까지). 성적표를 사진(png·jpg)으로 올리면 자동으로 줄여서 저장됩니다.");
+    return { data, type: file.type };
+  }
+  if (!file.type.startsWith("image/")) throw new Error("사진(png·jpg) 또는 PDF만 올릴 수 있습니다.");
+  const src = await read();
+  const img = await new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => no(new Error("이미지를 열지 못했습니다.")); im.src = src; });
+  let side = 1800, q = 0.82, data = "";
+  for (let k = 0; k < 6; k++) {
+    const sc = Math.min(1, side / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    data = c.toDataURL("image/jpeg", q);
+    if (data.length <= PROOF_MAX) return { data, type: "image/jpeg" };
+    side = Math.round(side * 0.82); q -= 0.07;
+  }
+  throw new Error("사진 용량을 줄이지 못했습니다. 더 작은 사진으로 올려주세요.");
+}
+
 /* ───────── 팝업 틀 ───────── */
 function Modal({ title, sub, wide, head, children, onClose, foot }) {
   return (
@@ -506,14 +607,6 @@ function StudentPopup({ student, exams, byExam, onClose, onPrint, onEdit, onReti
       {rows.length === 0 && <p className="sc-blank">{student.name} 학생의 점수 기록이 없습니다.</p>}
       {rows.length > 0 && (
         <>
-          {subjectsOf(rows).length > 1 ? <SubjectSummary rows={rows} /> : (
-          <div className="sc-stats four">
-            <Stat k="최근 시험" v={last ? fmt(last.sc.total) : "–"} />
-            <Stat k={`평균 (${fin.length}회)`} v={fmt(avgMe)} />
-            <Stat k="원내 평균 대비" v={avgDiff == null ? "–" : (avgDiff > 0 ? "+" : "") + avgDiff} />
-            <Stat k="최근 원내 석차" v={last ? `${last.rank} / ${last.n}` : "–"} />
-          </div>
-          )}
           <TrendChart rows={rows} />
           <StudentTable rows={rows} />
           {weak.length > 0 && <WeakTable weak={weak} />}
@@ -798,24 +891,33 @@ function weakTypes(rows) {
 
 
 function StudentTable({ rows, compact }) {
+  const multi = isMultiSubject(rows);
+  /* 직전 시험(외고처럼 과목이 나뉘면 같은 과목의 직전 시험) 대비 점수 변화 */
+  const prevOf = (idx) => {
+    for (let k = idx - 1; k >= 0; k--) {
+      const p = rows[k];
+      if (p.sc.total == null || p.sc.subjPending) continue;
+      if (!multi || subjOf(p.exam) === subjOf(rows[idx].exam)) return p;
+    }
+    return null;
+  };
   return (
     <table className={"ltable sc-table" + (compact ? " sc-compact" : "")}>
       <thead>
-        <tr><th>회차</th><th>과목</th><th className="num">객관식</th><th className="num">서술형</th><th className="num">총점</th><th className="num">원내 평균</th><th className="num">차이</th><th className="num">원내 석차</th></tr>
+        <tr><th>회차</th><th>과목</th><th className="num">객관식</th><th className="num">서술형</th><th className="num">총점</th><th className="num">직전 시험 대비</th></tr>
       </thead>
       <tbody>
-        {rows.map(({ exam, sc, st, rank, n, max }) => {
-          const diff = st.avg != null && sc.total != null ? r1(num(sc.total) - st.avg) : null;
+        {rows.map(({ exam, sc, max }, idx) => {
+          const prev = sc.total != null && !sc.subjPending ? prevOf(idx) : null;
+          const diff = prev ? r1(num(sc.total) - num(prev.sc.total)) : null;
           return (
             <tr key={exam.id}>
               <td>{exam.year} {exam.semester}학기 {exam.round}차</td>
               <td><b>{subjLabel(exam)}</b></td>
               <td className="num">{sc.obj != null ? `${sc.obj}/${max.obj}` : "–"}</td>
-              <td className="num">{sc.subj != null ? `${sc.subj}/${max.subj}` : "–"}</td>
+              <td className="num">{sc.subj != null && !sc.subjPending ? `${sc.subj}/${max.subj}` : "–"}</td>
               <td className="num"><b>{fmt(sc.total)}</b></td>
-              <td className="num">{fmt(st.avg)}</td>
-              <td className={"num " + (diff > 0 ? "sc-up" : diff < 0 ? "sc-down" : "")}>{diff == null ? "–" : (diff > 0 ? "+" : "") + diff}</td>
-              <td className="num">{rank}/{n}</td>
+              <td className={"num " + (diff > 0 ? "sc-up" : diff < 0 ? "sc-down" : "")}><b>{diff == null ? "–" : (diff > 0 ? "+" : "") + diff}</b></td>
             </tr>
           );
         })}
@@ -823,15 +925,11 @@ function StudentTable({ rows, compact }) {
     </table>
   );
 }
-
-function WeakTable({ weak, compact }) {
+function WeakTable({ weak }) {
   return (
     <>
-      <p className="sc-label">자주 틀린 유형 (문항별 체크 기록 기준)</p>
-      <table className={"ltable sc-table" + (compact ? " sc-compact" : "")}>
-        <thead><tr><th>유형</th><th className="num">틀림 / 출제</th></tr></thead>
-        <tbody>{weak.map((w) => <tr key={w.type}><td>{w.type}</td><td className="num">{w.wrong} / {w.total}</td></tr>)}</tbody>
-      </table>
+      <p className="sc-label">많이 틀린 유형 <span className="sc-dim">많이 틀린 순</span></p>
+      <ol className="sc-weak">{weak.map((w) => <li key={w.type}>{w.type}</li>)}</ol>
     </>
   );
 }
@@ -986,7 +1084,6 @@ function StudentPrint({ student, rows, weak }) {
   return (
     <div className="page sc-print">
       <PrintHead title={`${student.name} 학생 내신 성적 지표`} sub={`${student.school} ${student.grade}학년 · 옵티멈N스터디 · ${today()}`} />
-      {subjectsOf(rows).length > 1 && <SubjectSummary rows={rows} compact />}
       <p className="sc-label">과목별 점수 추이</p>
       <TrendChart rows={rows} />
       <p className="sc-label">시험별 상세</p>

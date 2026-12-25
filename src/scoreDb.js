@@ -132,3 +132,15 @@ export async function ensureExamForReport(reportId, data) {
   await setDoc(ref, { ...meta, reportId, items, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
   return { id: ref.id, created: true, meta };
 }
+
+/* ───── 성적표 증빙 파일 (proofs, 문서 id = 시험id__학생id) { examId, studentId, name, type, data(dataURL) } ───── */
+export async function saveProof(examId, studentId, v) {
+  await setDoc(doc(db, "proofs", scoreId(examId, studentId)), { examId, studentId, ...v, uploadedAt: serverTimestamp() });
+}
+export async function getProof(examId, studentId) {
+  const d = await getDoc(doc(db, "proofs", scoreId(examId, studentId)));
+  return d.exists() ? d.data() : null;
+}
+export async function deleteProof(examId, studentId) {
+  await deleteDoc(doc(db, "proofs", scoreId(examId, studentId)));
+}
